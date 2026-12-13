@@ -3,8 +3,8 @@
 A turn streams back as server-sent events:
   token             {"text", "new_part"}   reply text as it arrives
   tool_call         {"tool_call_id", "tool_name", "args"}
-  tool_result       {"tool_call_id", "tool_name"}
-  approval_required {"approvals": [{"tool_call_id", "tool_name", "args"}]}
+  tool_result       {"tool_call_id", "tool_name", "denied"}
+  approval_required {"approvals": [{"tool_call_id", "tool_name", "args", "can_always"}]}
   done              {"usage", "cost_usd"}
   error             {"message"}
 
@@ -54,14 +54,17 @@ from pydantic_ai.models import Model
 from pydantic_ai.toolsets import AbstractToolset
 from pydantic_ai.usage import RunUsage
 
-from .agent import DEFAULT_MODE, MODES, USAGE_LIMITS, anthropic_model, build_agent, cost_usd, model_settings
+from .agent import DEFAULT_MODE, MODES, USAGE_LIMITS, Deps, anthropic_model, build_agent, cost_usd, model_settings
+from tools.commands import Execute, command_toolset
 from tools.kde_os import Desktop
+from tools.recipes import RECIPES_DIR, recipe_toolset
 
 from .config import Settings
 from .db import Database
 from .fastpath import FastReply, fast_path
+from .policy import Policy, decide
 from .safety import Notify, desktop_toolset, notify_send
-from .store import PostgresConversationStore, record_spend, spent_on_chat, spent_since
+from .store import PostgresConversationStore, allow_command, record_spend, spent_on_chat, spent_since
 
 log = logging.getLogger(__name__)
 
@@ -80,7 +83,8 @@ class QueryBody(BaseModel):
 
 
 class ApproveBody(BaseModel):
-    decisions: dict[str, bool]
+    # "always" only where the card offered it (can_always)
+    decisions: dict[str, Literal["once", "always", "deny"]]
 
 
 def create_app(
@@ -90,12 +94,29 @@ def create_app(
     toolsets: Sequence[AbstractToolset] = (),
     desktop: Desktop | None = None,
     notify: Notify = notify_send,
+    policy: Policy | None = None,
+    execute: Execute | None = None,
+    recipes_dir: Path | None = None,
 ) -> FastAPI:
     """`models` maps a mode to the model to run; tests pass a scripted one. With a `desktop`, the
-    agent gets the desktop tools and common commands skip the model (fastpath.py)."""
+    agent gets the desktop tools and common commands skip the model (fastpath.py). With a
+    `policy`, it gets run_command (FR-7), which runs commands through `execute`. With a
+    `recipes_dir`, it gets find_recipe and save_recipe."""
     if desktop is not None:
         toolsets = [*toolsets, desktop_toolset(desktop, notify)]
+    if policy is not None:
+        toolsets = [*toolsets, command_toolset(policy, notify, execute)]
+    if recipes_dir is not None:
+        toolsets = [*toolsets, recipe_toolset(recipes_dir)]
     agent = build_agent(toolsets)
+
+    def can_always(call: ToolCallPart) -> bool:
+        """Whether the approval card offers "Always allow": only for a command the policy
+        would ask about, never for one it always asks about."""
+        return policy is not None and call.tool_name == "run_command" and decide(policy, command(call)) == "ask"
+
+    def approval_json(call: ToolCallPart) -> dict:
+        return {**call_json(call), "can_always": can_always(call)}
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -156,7 +177,7 @@ def create_app(
             **summary(record),
             "cost_usd": str(await spent_on_chat(request.app.state.db.pool, chat_id)),
             "messages": display_messages(conversation.messages),
-            "pending": [call_json(call) for call in pending_approvals(conversation)],
+            "pending": [approval_json(call) for call in pending_approvals(conversation)],
         }
 
     @app.delete("/chats/{chat_id}", status_code=204)
@@ -182,16 +203,23 @@ def create_app(
         conversation = await store.load(chat_id)
         if record is None or conversation is None:
             raise HTTPException(404, "No such chat.")
-        pending = {call.tool_call_id for call in pending_approvals(conversation)}
+        pending = {call.tool_call_id: call for call in pending_approvals(conversation)}
         if not pending:
             raise HTTPException(409, "Nothing is waiting for approval.")
-        if set(body.decisions) != pending:
+        if set(body.decisions) != set(pending):
             raise HTTPException(400, f"Decide every pending action: {sorted(pending)}")
+        always = [pending[call_id] for call_id, decision in body.decisions.items() if decision == "always"]
+        if not all(map(can_always, always)):
+            raise HTTPException(400, "Only commands the card offered it for can be always allowed.")
         mode = summary(record)["mode"]
         await check_deep_cap(request, mode)
-        results = DeferredToolResults(
-            approvals={call_id: True if ok else ToolDenied(DENIED) for call_id, ok in body.decisions.items()}
-        )
+        for call in always:
+            # The command comes from the paused call itself, never from the client.
+            await allow_command(request.app.state.db.pool, command(call), from_chat=chat_id)
+        results = DeferredToolResults(approvals={
+            call_id: ToolDenied(DENIED) if decision == "deny" else True
+            for call_id, decision in body.decisions.items()
+        })
         return sse(run_turn(store, conversation, mode, deferred=results))
 
     async def fast_reply(
@@ -241,6 +269,7 @@ def create_app(
                 prompt,
                 conversation=conversation,
                 deferred_tool_results=deferred,
+                deps=Deps(app.state.db.pool),
                 model=model,
                 model_settings=model_settings(mode),
                 usage_limits=turn_limits(start),
@@ -286,7 +315,7 @@ def create_app(
             return
 
         if isinstance(result.output, DeferredToolRequests):
-            yield sse_event("approval_required", {"approvals": [call_json(c) for c in result.output.approvals]})
+            yield sse_event("approval_required", {"approvals": [approval_json(c) for c in result.output.approvals]})
         yield sse_event("done", {"usage": usage_json(usage), "cost_usd": str(cost)})
 
     return app
@@ -360,6 +389,10 @@ def prompt_json(part: UserPromptPart) -> dict:
     }
 
 
+def command(call: ToolCallPart) -> list[str]:
+    return call.args_as_dict().get("argv", [])
+
+
 def call_json(part: ToolCallPart) -> dict:
     return {"tool_call_id": part.tool_call_id, "tool_name": part.tool_name, "args": part.args_as_dict()}
 
@@ -386,4 +419,4 @@ def sse(events: AsyncIterator[str]) -> StreamingResponse:
     return StreamingResponse(events, media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
 
 
-app = create_app(desktop=Desktop())
+app = create_app(desktop=Desktop(), policy=Policy.load(), recipes_dir=RECIPES_DIR)

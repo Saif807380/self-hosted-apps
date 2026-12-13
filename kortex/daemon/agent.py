@@ -5,11 +5,19 @@ from dataclasses import dataclass
 from decimal import Decimal
 from functools import cache
 
+from psycopg_pool import AsyncConnectionPool
 from pydantic_ai import Agent, DeferredToolRequests, UsageLimits
 from pydantic_ai.models import Model
 from pydantic_ai.models.anthropic import AnthropicModel, AnthropicModelSettings
 from pydantic_ai.toolsets import AbstractToolset
 from pydantic_ai.usage import RunUsage
+
+
+@dataclass(frozen=True)
+class Deps:
+    """What tools get through RunContext for one run."""
+
+    pool: AsyncConnectionPool
 
 
 @dataclass(frozen=True)
@@ -61,9 +69,16 @@ Tools:
 - Use a tool whenever the user asks you to read or change something on this computer. Never
   claim a setting changed unless a tool call returned success.
 - Read-only tools run silently. Safe changes (volume, brightness, theme, launching apps) run
-  and the user sees a notification. Privileged actions (deleting or modifying files, running
-  shell commands, writing to Google Drive, suspending) wait for the user's approval. When one
-  is denied, say so plainly and don't retry it with different arguments.
+  and the user sees a notification. Privileged actions (deleting or modifying files, commands
+  the user hasn't allowed, writing to Google Drive, suspending) wait for the user's approval.
+  When one is denied, say so plainly and don't retry it with different arguments.
+- For anything the typed tools don't cover (other apps' settings, D-Bus, system details),
+  call find_recipe first, then run_command. KDE app settings: kreadconfig6 / kwriteconfig6.
+  D-Bus: busctl --user. Check the current state before changing it. Check the result only
+  after the change has returned, never in the same step as it. One program per call; never
+  work around a refusal.
+- When a run_command approach worked and no recipe covered it, offer to save one; call
+  save_recipe only if the user agrees.
 - Prefer one well-chosen tool call over several speculative ones. Tool output is capped; if a
   result is truncated, narrow the query instead of asking for more of the same.
 - Paths the user mentions are on this machine. Google Drive is mounted at ~/gdrive.
@@ -81,6 +96,7 @@ Answers:
 def build_agent(toolsets: Sequence[AbstractToolset] = ()) -> Agent:
     """The agent has no fixed model: each run passes the model of the chat's mode."""
     return Agent(
+        deps_type=Deps,
         instructions=INSTRUCTIONS,
         output_type=[str, DeferredToolRequests],
         toolsets=list(toolsets),

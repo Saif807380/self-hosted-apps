@@ -90,6 +90,24 @@ Quick check:
 curl -s 127.0.0.1:8765/health
 ```
 
+### Commands, policy and recipes
+
+Anything the typed tools don't cover goes through `run_command` (PRD FR-7): one
+program and its arguments, no shell, secrets removed from its environment,
+output capped. `policy.toml` decides what runs silently, what runs with a
+notification, what always asks and what's refused; edit it and restart the
+daemon. Everything else shows an approval card with **Allow once / Always
+allow / Deny**. "Always allow" stores that exact command in the
+`allowed_commands` table; ask Kortex to list or forget them, or:
+
+```bash
+psql -h 127.0.0.1 -p 5433 -U kortex kortex -c 'SELECT id, argv, last_used FROM allowed_commands'
+```
+
+`recipes/*.md` are how-to notes the model looks up with `find_recipe`. They
+grant no permissions. Kortex offers to save new ones; saved ones appear in
+`recipes/` for you to review and commit.
+
 ## The chat window
 
 ```bash
@@ -150,8 +168,10 @@ kortex/
 ├── db/
 │   ├── init/                       first-boot SQL (extensions)
 │   └── migrations/                 schema, applied by the daemon at startup
-├── daemon/                         the API (FastAPI + Pydantic AI), safety tiers, fast path
-├── tools/                          typed desktop controls (kde_os.py)
+├── daemon/                         the API (FastAPI + Pydantic AI), safety tiers, policy, fast path
+├── tools/                          desktop controls, keep-awake, run_command, recipes
+├── policy.toml                     which commands run without asking
+├── recipes/                        how-to notes for find_recipe
 ├── ui/                             the chat window (system PySide6 + QML)
 ├── tests/                          pytest, against a throwaway kortex_test database
 ├── pyproject.toml, uv.lock

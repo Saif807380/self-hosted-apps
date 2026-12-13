@@ -1,0 +1,62 @@
+# Which commands run_command may run without asking (PRD FR-7.3).
+#
+# Kortex reads this at startup and never writes it. Restart the daemon after editing.
+#
+# Each rule is a command's argument list. Every argument is matched as a glob
+# (fnmatch): "*" matches any one argument, "python3*" matches "python3.14".
+# "**" as the last element matches any remaining arguments, including none.
+#
+# A command's tier, first match wins:
+#   never       refused; no approval card
+#   always_ask  approval card every time; "Always allow" isn't offered
+#   read_only   runs silently
+#   safe        runs, then a desktop notification
+# Anything else asks, and "Always allow" stores that exact command in Postgres.
+
+never = [
+  ["sudo", "**"],
+  ["pkexec", "**"],
+  ["su", "**"],
+  ["doas", "**"],
+  ["run0", "**"],
+  ["dd", "**"],
+  ["mkfs*", "**"],
+  ["shred", "**"],
+]
+
+# Shells, interpreters and programs that run other programs: always-allowing one
+# of these would allow anything. Plus commands that delete.
+always_ask = [
+  ["bash", "**"],
+  ["sh", "**"],
+  ["zsh", "**"],
+  ["fish", "**"],
+  ["python*", "**"],
+  ["perl", "**"],
+  ["node", "**"],
+  ["env", "**"],
+  ["xargs", "**"],
+  ["nohup", "**"],
+  ["timeout", "**"],
+  ["systemd-run", "**"],
+  ["flatpak-spawn", "**"],
+  ["kstart", "**"],
+  ["find", "**"],   # has -exec and -delete
+  ["rm", "**"],
+]
+
+read_only = [
+  ["kreadconfig6", "**"],
+  ["getfattr", "**"],
+  ["busctl", "--user", "introspect", "**"],
+  ["busctl", "--user", "get-property", "**"],
+  ["busctl", "--user", "tree", "**"],
+  ["busctl", "--user", "list", "**"],
+  ["nmcli", "*", "show", "**"],
+  ["systemctl", "--user", "status", "*"],
+  ["systemctl", "--user", "is-active", "*"],
+]
+
+safe = [
+  ["playerctl", "**"],
+]

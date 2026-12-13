@@ -205,3 +205,37 @@ async def spent_since(pool: AsyncConnectionPool, since: datetime, *, mode: str |
         )
         (total,) = await cursor.fetchone()
     return total
+
+
+async def allow_command(pool: AsyncConnectionPool, argv: Sequence[str], *, from_chat: str) -> None:
+    async with pool.connection() as conn:
+        await conn.execute(
+            "INSERT INTO allowed_commands (argv, from_chat) VALUES (%s, %s) ON CONFLICT (argv) DO NOTHING",
+            (list(argv), from_chat),
+        )
+
+
+async def use_allowed_command(pool: AsyncConnectionPool, argv: Sequence[str]) -> bool:
+    """Whether the user always-allowed exactly this command; if so, marks it used."""
+    async with pool.connection() as conn:
+        cursor = await conn.execute(
+            "UPDATE allowed_commands SET last_used = now() WHERE argv = %s RETURNING id", (list(argv),)
+        )
+        return await cursor.fetchone() is not None
+
+
+async def allowed_commands(pool: AsyncConnectionPool) -> list[dict]:
+    async with pool.connection() as conn:
+        cursor = await conn.execute(
+            "SELECT id, argv, created_at, last_used FROM allowed_commands ORDER BY id"
+        )
+        return [
+            {"id": id_, "argv": argv, "created_at": created, "last_used": used}
+            for id_, argv, created, used in await cursor.fetchall()
+        ]
+
+
+async def forget_allowed_command(pool: AsyncConnectionPool, rule_id: int) -> bool:
+    async with pool.connection() as conn:
+        cursor = await conn.execute("DELETE FROM allowed_commands WHERE id = %s RETURNING id", (rule_id,))
+        return await cursor.fetchone() is not None

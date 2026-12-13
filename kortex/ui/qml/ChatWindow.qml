@@ -279,6 +279,7 @@ ApplicationWindow {
                         Frame {
                             id: card
                             required property string detail
+                            required property bool can_always
                             required property string status
                             width: messages.width
                             ColumnLayout {
@@ -292,20 +293,27 @@ ApplicationWindow {
                                     Layout.fillWidth: true
                                     text: card.detail
                                     font.family: "monospace"
+                                    font.pointSize: win.smallSize
                                     wrapMode: Text.WrapAnywhere
                                 }
                                 RowLayout {
                                     visible: card.status === "pending"
                                     Button {
-                                        text: "Approve"
+                                        text: card.can_always ? "Allow once" : "Approve"
                                         highlighted: true
                                         enabled: !chat.busy
-                                        onClicked: chat.decide(true)
+                                        onClicked: chat.decide("once")
+                                    }
+                                    Button {
+                                        visible: card.can_always
+                                        text: "Always allow"
+                                        enabled: !chat.busy
+                                        onClicked: chat.decide("always")
                                     }
                                     Button {
                                         text: "Deny"
                                         enabled: !chat.busy
-                                        onClicked: chat.decide(false)
+                                        onClicked: chat.decide("deny")
                                     }
                                 }
                                 Label {

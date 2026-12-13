@@ -5,11 +5,13 @@ An item is a dict with a `kind`:
   user       text, has_image
   assistant  text (Markdown)
   tool       tool_call_id, tool_name, detail, status: running | done | denied
-  approval   approvals [{tool_call_id, tool_name, args}], detail, status: pending | approved | denied
+  approval   approvals [{tool_call_id, tool_name, args, can_always}], detail, can_always,
+             status: pending | approved | denied
   error      text
 """
 
 import json
+import shlex
 
 
 def parse_event(block: bytes) -> tuple[str, dict]:
@@ -34,18 +36,36 @@ def tool_detail(args: dict) -> str:
 
 
 def tool_item(call: dict, status: str) -> dict:
+    args = call["args"]
     return {
         "kind": "tool",
         "tool_call_id": call["tool_call_id"],
         "tool_name": call["tool_name"],
-        "detail": tool_detail(call["args"]),
+        "detail": shlex.join(args["argv"]) if call["tool_name"] == "run_command" else tool_detail(args),
         "status": status,
     }
 
 
+def approval_detail(call: dict) -> str:
+    """What the card shows: the exact command and why, or the recipe to be saved."""
+    args = call["args"]
+    match call["tool_name"]:
+        case "run_command":
+            return f"$ {shlex.join(args['argv'])}\n{args.get('reason', '')}".rstrip()
+        case "save_recipe":
+            return f"Save recipe: {args['title']}\nkeywords: {', '.join(args['keywords'])}\n\n{args['body']}"
+        case name:
+            return f"{name}({tool_detail(args)})"
+
+
 def approval_item(approvals: list[dict]) -> dict:
-    detail = "\n".join(f"{a['tool_name']}({tool_detail(a['args'])})" for a in approvals)
-    return {"kind": "approval", "approvals": approvals, "detail": detail, "status": "pending"}
+    return {
+        "kind": "approval",
+        "approvals": approvals,
+        "detail": "\n\n".join(map(approval_detail, approvals)),
+        "can_always": all(a.get("can_always") for a in approvals),
+        "status": "pending",
+    }
 
 
 def items_from_chat(chat: dict) -> list[dict]:

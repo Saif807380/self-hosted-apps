@@ -36,6 +36,7 @@ Build **Kortex**, a local-first `systemd --user` daemon that connects Claude mod
 | Local inference | faster-whisper on GPU; local LLMs out of scope "for now" | **No local LLMs at all**; Ollama and Open WebUI removed | You decided not to run models locally |
 | Voice | Milestone 4 | **Last milestone** (M5) | Built after everything else is solid |
 | Shortcuts | Fixed in the PRD | **To be decided at each milestone** | Ask the user when a binding is needed |
+| OS control | Typed tools only | **Typed tools + a policy-governed command layer with recipes** (FR-7) | A new tool per request doesn't scale to other apps' settings |
 
 ---
 
@@ -61,7 +62,7 @@ Build **Kortex**, a local-first `systemd --user` daemon that connects Claude mod
 * **FR-1.4 Fullscreen:** A control expands the window to fill the active screen and back.
 * **FR-1.5 Conversation:** Multi-turn chat with streamed Markdown replies. History persists in Postgres until the user starts a new chat. Earlier chats can be reopened.
 * **FR-1.6 Mode toggle (Quick / Normal / Deep):** One three-step control in the window header (see §5.4). It sticks per chat and resets to Quick on a new chat. The running cost of the chat is shown beside it.
-* **FR-1.7 Inline approvals:** Tier 3 actions (FR-4.3) appear as an approval card in the chat, showing the exact command or target with Approve / Deny.
+* **FR-1.7 Inline approvals:** Tier 3 actions (FR-4.3) appear as an approval card in the chat, showing the exact command or target with Approve / Deny, or Allow once / Always allow / Deny for commands (FR-7.5).
 * **FR-1.8 Unified surface:** Circle-to-search results (FR-2) and, later, voice transcripts (FR-5) open in this window.
 
 ### FR-2: Screen-Region Search ("Circle to Search")
@@ -82,7 +83,7 @@ Build **Kortex**, a local-first `systemd --user` daemon that connects Claude mod
 ### FR-4: Deterministic OS & KDE Plasma 6 Control
 
 * **FR-4.1 App launch:** Index `.desktop` entries in `/usr/share/applications`, Flatpak's exports and `~/.local/share/applications` (hidden and `NoDisplay` entries skipped). Launch with `kstart --application <app_id>`: KDE's launcher puts each app in its own systemd unit, so it outlives the daemon (confirmed in task 4).
-* **FR-4.2 Typed system tools** (no unrestricted shell):
+* **FR-4.2 Typed system tools** for the common actions (anything else goes through the command layer, FR-7; never a shell):
   * **Audio:** `wpctl` (set or step volume, toggle mute, switch output)
   * **Display:** `org.kde.ScreenBrightness` over D-Bus (each display has its own scale; the LG monitor's is 0–10,000 via DDC), Night Color through the `Toggle Night Color` shortcut (it inhibits rather than disables, so state is `enabled and not inhibited`), `plasma-apply-colorscheme` (BreezeDark / BreezeLight)
   * **Connectivity & media:** `nmcli`, `bluetoothctl`, `playerctl`
@@ -91,7 +92,7 @@ Build **Kortex**, a local-first `systemd --user` daemon that connects Claude mod
 * **FR-4.3 Three safety tiers**, enforced in code and not by the prompt:
   * **Tier 1 `READ_ONLY`:** runs silently (status queries, searches, reading files).
   * **Tier 2 `SAFE_MUTATE`:** runs, then shows a toast via `notify-send` (volume, brightness, theme, launching apps).
-  * **Tier 3 `PRIVILEGED`:** blocked until the user approves it. Implemented with Pydantic AI's `requires_approval=True`, which pauses the run, shows the approval card (FR-1.7), and resumes with the decision. Covers deleting or changing files, arbitrary shell commands, writes to Drive, and suspend. When the chat window isn't involved (voice), the approval falls back to a `kdialog --yesno` dialog.
+  * **Tier 3 `PRIVILEGED`:** blocked until the user approves it. Implemented with Pydantic AI's `requires_approval=True`, which pauses the run, shows the approval card (FR-1.7), and resumes with the decision. Covers deleting or changing files, commands no policy rule covers (FR-7.2), writes to Drive, and suspend. When the chat window isn't involved (voice), the approval falls back to a `kdialog --yesno` dialog.
 
 ### FR-5: Voice Interface (final milestone, M5)
 
@@ -105,6 +106,37 @@ Build **Kortex**, a local-first `systemd --user` daemon that connects Claude mod
 
 * **FR-6.1 Default: SearXNG.** A function tool queries the local SearXNG instance (`127.0.0.1:8888`) and returns the top results (title, URL, snippet), capped at about 8. It costs nothing.
 * **FR-6.2 Deep mode: Claude's built-in web search and web fetch tools**, with `max_uses` capped per turn. Claude's web search is billed per search on top of tokens, so it's kept for Deep mode.
+
+### FR-7: General Command Layer (policy, approvals, recipes)
+
+Typed tools (FR-4.2) can't cover every setting of every app, and adding one per request doesn't scale. For anything they don't cover, Kortex runs commands under a policy kept in code, learns permissions from approval clicks, and looks up how-to notes. Typed tools stay for the common, high-frequency actions: they're faster, cheaper and covered by the fast path.
+
+* **FR-7.1 `run_command(argv, reason)`:** runs one program with an argument list, without a shell (`create_subprocess_exec`), so pipes, `&&`, redirects and `$(…)` don't exist.
+  * `argv[0]` must be a bare program name found on `PATH`; paths such as `./x` or `/tmp/x` are refused.
+  * The environment is scrubbed: `ANTHROPIC_*`, `PG*` and `KORTEX_*` are removed, so a command can't reveal the API key or the database password.
+  * Runs in `$HOME` with a 15 s timeout and no stdin. Output is capped (stdout 4,000 characters, stderr 1,000, with a "truncated" marker) and returned with the exit code.
+* **FR-7.2 Policy, decided per call in code:** a command's tier comes from its arguments, so `run_command` checks the policy on every call and raises Pydantic AI's `ApprovalRequired` when it needs approval. First match wins:
+  1. `never` in `policy.toml` → refused without a card;
+  2. `always_ask` in `policy.toml` → approval card without "Always allow";
+  3. `read_only` / `safe` in `policy.toml` → runs silently / with a notification;
+  4. an exact command the user always-allowed (Postgres) → runs with a notification;
+  5. no match → approval card with "Always allow".
+  The policy is pure code (`daemon/policy.py`); Postgres is checked only for step 4, so a rule added to `policy.toml` later always wins over a click.
+* **FR-7.3 `kortex/policy.toml`** (in git; read at startup, never written by Kortex): argument patterns per tier. Each element is matched with `fnmatch`, so `*` matches one argument and `python3*` matches `python3.14`; `**` as the last element matches any remaining arguments.
+  * `read_only`: `kreadconfig6 **`, `getfattr **`, `busctl --user introspect **`, `busctl --user list **`, `busctl --user get-property **`, `busctl --user tree **`, `nmcli * show **`, `systemctl --user status *`, `systemctl --user is-active *`.
+  * `safe`: `playerctl **`.
+  * `never`: `sudo`, `pkexec`, `su`, `doas`, `run0`, `dd`, `mkfs*`, `shred`.
+  * `always_ask`: shells, interpreters, and programs that run other programs, because always-allowing one would allow anything: `bash`, `sh`, `zsh`, `fish`, `python*`, `perl`, `node`, `env`, `xargs`, `nohup`, `timeout`, `systemd-run`, `flatpak-spawn`, `kstart`, `find` (it has `-exec` and `-delete`), `rm`.
+  * Reading files (`cat`, `head`…) isn't read-only: it asks, so a file's contents are never sent to the model without approval. Capped file tools come in M3.
+* **FR-7.4 Always allow (Postgres `allowed_commands`):** "Always allow" stores the **exact** argument list the model called. The daemon reads it from the paused tool call, never from the client. Each rule records when it was allowed, the chat it came from and when it was last used, and runs at the `safe` tier from then on. Patterns are only added by editing `policy.toml`. `list_allowed_commands` and `forget_allowed_command(id)` manage the rules from the chat.
+* **FR-7.5 Approval card:** **Allow once / Always allow / Deny** for `run_command`; Approve / Deny for everything else. The card shows the exact argument list and the model's `reason`. Whether "Always allow" is offered is computed from the policy when the card is shown, so nothing extra is stored.
+* **FR-7.6 Generic KConfig and D-Bus come from the policy, not new tools:** `kreadconfig6` / `kwriteconfig6` for app settings and `busctl --user` for D-Bus. Reads are read-only in `policy.toml`; writes and calls ask the first time.
+* **FR-7.7 Recipes (`kortex/recipes/*.md`, in git):** short how-to notes with `title` and `keywords` frontmatter. Each names the command or D-Bus call, the gotchas and how to check the result. Recipes grant no permissions.
+  * `find_recipe(query)` returns at most two matches, ranked by words in the title, keywords and body, and capped at about 1,500 characters each. Recipes cost tokens only when they're looked up.
+  * When a command worked without a recipe, Kortex offers to save one. `save_recipe` needs approval; its card shows the full text and saves to `kortex/recipes/` only on approval, for you to commit.
+  * Seeded with three: Dolphin's settings, changing a KDE or app setting with `kwriteconfig6 --notify`, and finding and calling a D-Bus method.
+  * Why recipes matter, found while writing the first one: Dolphin 26 doesn't keep view settings (hidden files, view mode, sorting) in `dolphinrc` or `.directory` files but in a `user.kde.fm.viewproperties#1` extended attribute on `~/.local/share/dolphin/view_properties/global`. A model guessing `kwriteconfig6 dolphinrc` would report success while nothing changed.
+* **FR-7.8 Later, not in this task:** MCP servers for apps outside KDE (Pydantic AI's `MCPServerStdio` toolsets, routed per request). Claude's tool search once the tool count passes about 30.
 
 ---
 
@@ -248,11 +280,15 @@ kortex/
 │   ├── fastpath.py             # common commands handled without a model
 │   ├── config.py               # settings from the environment
 │   ├── db.py                   # connection pool, migrations
-│   ├── store.py                # Postgres ConversationStore + spend log
+│   ├── store.py                # Postgres ConversationStore + spend log + allowed commands
+│   ├── policy.py               # policy.toml + allowed commands → a command's tier
 │   └── safety.py               # DESKTOP_TIERS (which tool is in which tier), notify-send
 ├── tests/                      # pytest; a throwaway kortex_test database
 ├── tools/
 │   ├── kde_os.py               # typed KDE / PipeWire / NM / Bluetooth / media / power / app launch
+│   ├── inhibit.py              # keep-awake: ScreenSaver + PowerManagement inhibit
+│   ├── commands.py             # run_command, allowed-command management
+│   ├── recipes.py              # find_recipe, save_recipe
 │   ├── files.py                # fd, rg, read_file_chunk, index search (RRF)
 │   └── web.py                  # SearXNG tool
 ├── indexer/
@@ -268,6 +304,8 @@ kortex/
 ├── db/
 │   ├── init/                   # first-boot SQL: CREATE EXTENSION vector
 │   └── migrations/
+├── policy.toml                 # command rules: read_only / safe / never / always_ask
+├── recipes/                    # how-to notes (Markdown + frontmatter)
 ├── searxng/settings.yml        # moved from cortex/, unchanged
 ├── quadlets/
 │   ├── searxng.container       # unchanged unit name; Trove depends on it
@@ -293,7 +331,7 @@ The daemon binds to `127.0.0.1:8765`.
 | `/chats/{id}` | `GET` | One chat: its messages as the window shows them, plus any pending approvals |
 | `/chats/{id}` | `DELETE` | Delete a chat and its messages (its spend rows stay) |
 | `/chats/{id}/query` | `POST` | `text`, `mode` (`quick`/`normal`/`deep`), optional `image_path`. Streams SSE: `token`, `tool_call`, `tool_result`, `approval_required`, `done` (usage and cost), `error`. `409` while an approval is pending; `429` when Deep's daily cap is used up; `503` if Postgres is down. |
-| `/chats/{id}/approve` | `POST` | `decisions`: `{tool_call_id: bool}` for every pending call. Resumes the paused run and streams like `/query`. |
+| `/chats/{id}/approve` | `POST` | `decisions`: `{tool_call_id: "once" \| "always" \| "deny"}` for every pending call (`always` only where the card offered it). Resumes the paused run and streams like `/query`. |
 | `/health` | `GET` | Postgres up or down, today's spend, the modes (index and Drive stats come in M3) |
 | `/voice/*` | `POST` | (M5) toggle recording, mute wake word |
 
@@ -341,7 +379,7 @@ Tasks are done one at a time, with approval between them (see `.claude/CLAUDE.md
 | Milestone | Scope | Exit criteria |
 | --- | --- | --- |
 | **M0: Cleanup & foundation** | Rename `cortex/` → `kortex/` and keep SearXNG (unit name unchanged). Remove Ollama, Open WebUI, modelfiles, bench and serve scripts, and the tailscale serve on 8443. Update CONTEXT-MAP, Trove and Beszel docs. Add the `kortex-postgres` Quadlet with pgvector and the `uv` project skeleton. | SearXNG still serves Trove. `kortex-postgres` listens only on `127.0.0.1:5433` with `vector` installed. Ollama and Open WebUI are fully removed (disk space recovered). |
-| **M1: Core daemon, chat window, KDE control** | Spike: Pydantic AI + Haiku 5.5 (effort, caching, one approval tool, image input). Spike: layer-shell window focus behaviour. Then the FastAPI daemon, mode router, fast path, Postgres conversation store, spend meter, `tools/kde_os.py`, safety tiers, and the chat window. Shortcut: **ask the user**. | Typing *"set brightness to 40%, enable dark mode, and open Firefox"* in the chat window does all three with `notify-send` feedback. A Tier 3 action shows an approval card. The window docks bottom-right, hides on focus loss and can go fullscreen. |
+| **M1: Core daemon, chat window, KDE control** | Spike: Pydantic AI + Haiku 5.5 (effort, caching, one approval tool, image input). Spike: layer-shell window focus behaviour. Then the FastAPI daemon, mode router, fast path, Postgres conversation store, spend meter, `tools/kde_os.py`, safety tiers, the chat window, and the general command layer (FR-7). Shortcut: Meta+A. | Typing *"set brightness to 40%, enable dark mode, and open Firefox"* in the chat window does all three with `notify-send` feedback. A Tier 3 action shows an approval card. *"Always show the tab bar in Dolphin"* works with no new typed tool (recipe → `kwriteconfig6`), and after "Always allow" the same command runs again without a card. The window docks bottom-right, hides on focus loss and can go fullscreen. |
 | **M2: Circle-to-search** | Spectacle region capture → chat window; SearXNG tool; Claude web search in Deep mode. Shortcut: **ask the user**. | Selecting an on-screen error message returns a web-sourced explanation in the chat window within about 3–5 s on Quick. |
 | **M3: Local files & Drive** | `fd`/`rg`/`read_file_chunk` with caps; indexer (watchdog for local folders, polling for Drive) → pgvector + tsvector; RRF search. | Kortex finds and summarizes a specific local PDF and a specific Drive document without loading whole files into context. |
 | **M4: systemd, tray & hardening** | User units for daemon, UI and indexer; tray icon (status, mode, today's spend); daily cap; console budget alert; behaviour when Postgres is down. | Everything starts on Plasma login, survives restarts, and degrades cleanly when Postgres is down. |

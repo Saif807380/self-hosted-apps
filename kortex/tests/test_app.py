@@ -13,7 +13,9 @@ from pydantic_ai.usage import RunUsage
 
 from daemon.app import create_app, turn_limits
 from daemon.config import Settings
+from daemon.policy import Policy
 from tests.fakes import FakeRun
+from tools.commands import Output
 from tools.kde_os import Desktop
 
 deleted: list[str] = []
@@ -39,7 +41,10 @@ async def scripted(messages, info):
         yield f"Result: {returned[0].content}"
         return
     prompt = next(p.content for p in reversed(last.parts) if isinstance(p, UserPromptPart))
-    if "delete" in prompt:
+    if prompt.startswith("run "):
+        args = json.dumps({"argv": prompt.removeprefix("run ").split(), "reason": "testing"})
+        yield {0: DeltaToolCall(name="run_command", json_args=args, tool_call_id=f"cmd_{len(messages)}")}
+    elif "delete" in prompt:
         yield {0: DeltaToolCall(name="delete_file", json_args='{"path": "/tmp/old.txt"}', tool_call_id="call_1")}
     elif "volume" in prompt:
         yield {0: DeltaToolCall(name="get_volume", json_args="{}", tool_call_id="call_v")}
@@ -120,14 +125,14 @@ def test_a_privileged_tool_waits_for_approval_then_runs(client):
     stream = events(ask(client, chat, "delete the old file"))
 
     assert ("approval_required", {"approvals": [
-        {"tool_call_id": "call_1", "tool_name": "delete_file", "args": {"path": "/tmp/old.txt"}},
+        {"tool_call_id": "call_1", "tool_name": "delete_file", "args": {"path": "/tmp/old.txt"}, "can_always": False},
     ]}) in stream
     assert deleted == []
     assert client.get(f"/chats/{chat}").json()["awaiting_approval"] is True
     assert ask(client, chat, "something else").status_code == 409
-    assert client.post(f"/chats/{chat}/approve", json={"decisions": {"wrong": True}}).status_code == 400
+    assert client.post(f"/chats/{chat}/approve", json={"decisions": {"wrong": "once"}}).status_code == 400
 
-    resumed = events(client.post(f"/chats/{chat}/approve", json={"decisions": {"call_1": True}}))
+    resumed = events(client.post(f"/chats/{chat}/approve", json={"decisions": {"call_1": "once"}}))
 
     assert deleted == ["/tmp/old.txt"]
     assert reply_text(resumed) == "Result: Deleted /tmp/old.txt"
@@ -138,7 +143,7 @@ def test_a_denied_tool_never_runs(client):
     chat = new_chat(client)
     events(ask(client, chat, "delete the old file"))
 
-    resumed = events(client.post(f"/chats/{chat}/approve", json={"decisions": {"call_1": False}}))
+    resumed = events(client.post(f"/chats/{chat}/approve", json={"decisions": {"call_1": "deny"}}))
 
     assert deleted == []
     assert "denied" in reply_text(resumed)
@@ -224,3 +229,98 @@ def test_a_common_command_skips_the_model_and_is_saved(settings):
             ("user", "volume 40"), ("assistant", "Volume set to 40%"),
         ]
     assert spend_rows(settings) == []
+
+
+POLICY = Policy(never=(("sudo", "**"),), always_ask=(("bash", "**"),), read_only=(("echo", "**"),))
+
+
+@pytest.fixture
+def commands(settings):
+    """A client whose agent has run_command, with commands recorded instead of run."""
+    ran: list[list[str]] = []
+    notified: list[str] = []
+
+    async def execute(argv):
+        ran.append(list(argv))
+        return Output(exit_code=0, stdout="ok")
+
+    async def notify(message: str) -> None:
+        notified.append(message)
+
+    app = create_app(settings, models=lambda mode: FunctionModel(stream_function=scripted),
+                     policy=POLICY, execute=execute, notify=notify)
+    with TestClient(app) as client:
+        yield client, ran, notified
+
+
+def approvals(stream) -> list[dict]:
+    return next(data["approvals"] for name, data in stream if name == "approval_required")
+
+
+def test_a_read_only_command_runs_without_asking(commands):
+    client, ran, notified = commands
+
+    stream = events(ask(client, new_chat(client), "run echo hi"))
+
+    assert ran == [["echo", "hi"]]
+    assert notified == []
+    assert reply_text(stream) == "Result: exit code 0\nok"
+
+
+def test_a_never_command_is_refused_without_a_card(commands):
+    client, ran, _ = commands
+
+    stream = events(ask(client, new_chat(client), "run sudo ls"))
+
+    assert ran == []
+    assert "never allowed" in reply_text(stream)
+
+
+def test_always_allow_stores_the_exact_command_and_it_runs_without_asking_after(commands, settings):
+    client, ran, notified = commands
+    chat = new_chat(client)
+
+    [card] = approvals(events(ask(client, chat, "run date +%Y")))
+    assert card["can_always"] is True
+    assert client.get(f"/chats/{chat}").json()["pending"][0]["can_always"] is True
+    assert ran == []
+
+    events(client.post(f"/chats/{chat}/approve", json={"decisions": {card["tool_call_id"]: "always"}}))
+    assert ran == [["date", "+%Y"]]
+    with psycopg.connect(settings.database_url) as conn:
+        assert conn.execute("SELECT argv, from_chat FROM allowed_commands").fetchall() == [(["date", "+%Y"], chat)]
+
+    again = events(ask(client, chat, "run date +%Y"))
+    assert "approval_required" not in [name for name, _ in again]
+    assert ran == [["date", "+%Y"]] * 2
+    assert notified[-1] == "Ran date +%Y"
+
+    other = events(ask(client, chat, "run date +%m"))  # a different command still asks
+    assert approvals(other)[0]["can_always"] is True
+
+
+def test_allow_once_runs_it_once_and_stores_nothing(commands, settings):
+    client, ran, _ = commands
+    chat = new_chat(client)
+    [card] = approvals(events(ask(client, chat, "run date")))
+
+    events(client.post(f"/chats/{chat}/approve", json={"decisions": {card["tool_call_id"]: "once"}}))
+    second = events(ask(client, chat, "run date"))
+
+    assert ran == [["date"]]
+    assert approvals(second)
+    with psycopg.connect(settings.database_url) as conn:
+        assert conn.execute("SELECT count(*) FROM allowed_commands").fetchone() == (0,)
+
+
+def test_an_always_ask_command_cant_be_always_allowed(commands):
+    client, ran, _ = commands
+    chat = new_chat(client)
+    [card] = approvals(events(ask(client, chat, "run bash -c true")))
+    decide = lambda decision: client.post(f"/chats/{chat}/approve", json={"decisions": {card["tool_call_id"]: decision}})
+
+    assert card["can_always"] is False
+    assert decide("always").status_code == 400
+    assert ran == []
+    events(decide("once"))
+    assert ran == [["bash", "-c", "true"]]

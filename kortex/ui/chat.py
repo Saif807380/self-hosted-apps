@@ -15,7 +15,7 @@ from protocol import approval_item, items_from_chat, split_events, tool_item
 
 DAEMON = "http://127.0.0.1:8765"
 MODES = ("quick", "normal", "deep")
-ROLES = ("kind", "text", "has_image", "tool_call_id", "tool_name", "detail", "approvals", "status")
+ROLES = ("kind", "text", "has_image", "tool_call_id", "tool_name", "detail", "approvals", "can_always", "status")
 NOT_RUNNING = "The Kortex daemon isn't running."
 
 
@@ -126,15 +126,17 @@ class ChatController(QObject):
         else:
             self._stream(f"/chats/{self._chat_id}/query", body)
 
-    @Slot(bool)
-    def decide(self, approve: bool) -> None:
-        """Approve or deny every action the chat is waiting on."""
+    @Slot(str)
+    def decide(self, decision: str) -> None:
+        """Decide every action the chat is waiting on: "once", "always" or "deny"."""
         card = self._messages.last()
         if self._busy or card is None or card["kind"] != "approval" or card["status"] != "pending":
             return
-        self._messages.update(lambda item: item is card, status="approved" if approve else "denied")
+        if decision == "always" and not card["can_always"]:
+            return
+        self._messages.update(lambda item: item is card, status="denied" if decision == "deny" else "approved")
         self._set_busy(True)
-        decisions = {call["tool_call_id"]: approve for call in card["approvals"]}
+        decisions = {call["tool_call_id"]: decision for call in card["approvals"]}
         self._stream(f"/chats/{self._chat_id}/approve", {"decisions": decisions})
 
     @Slot()
