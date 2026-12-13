@@ -15,9 +15,13 @@
 #      the site, so it goes first), then in Sonarr and Radarr. Retried, since a
 #      single failed test means nothing here.
 #   2. If indexers pass again, re-search Seerr requests that are approved but
-#      have nothing downloading: series by season, films by id, a few per run.
-#      Not every missing item: hundreds of searches at once would hit the
-#      indexers' request limits and start the cycle again.
+#      have nothing downloading: series by season, films by id, a few per run,
+#      and each at most once a day. Not every missing item: hundreds of searches
+#      at once would hit the indexers' request limits and start the cycle again.
+#      Once a day because a request with no release to find stays stuck, and
+#      searching it every run (a series falls back to one search per episode)
+#      uses up the indexers' request limits, which the next run would "heal"
+#      and search again, every 30 minutes.
 
 set -euo pipefail
 
@@ -38,6 +42,8 @@ fi
 ATTEMPTS=3         # tests per app before giving up until the next run
 PAUSE=30           # seconds between attempts
 MAX_SEARCHES=5     # re-searches per run, to stay under the indexers' limits
+SEARCH_EVERY=$((24 * 3600))  # seconds before the same request is searched again
+STATE_FILE="${XDG_STATE_HOME:-$HOME/.local/state}/streamcloud/heal-indexers-searched.json"
 
 _log() { printf '[%s] %s\n' "$(date -Is)" "$*"; }
 
@@ -96,35 +102,46 @@ test_all() {
   jq -e 'any(.[]; .isValid)' <<<"$results" >/dev/null
 }
 
-# Seerr requests that are approved, not available, and not downloading.
+# Seerr requests that are approved, not available, and not downloading; each
+# season or film searched at most once every SEARCH_EVERY (times in STATE_FILE).
 search_stuck_requests() {
-  local stuck
-  stuck=$(api "$SEERR_URL" "$SEERR_API_KEY" GET "/api/v1/request?take=50&skip=0&filter=processing&sort=added" | jq -c '
+  local searches
+  searches=$(api "$SEERR_URL" "$SEERR_API_KEY" GET "/api/v1/request?take=50&skip=0&filter=processing&sort=added" | jq -c '
     .results[]
     | select(.status == 2 and .media.status == 3 and ((.media.downloadStatus // []) | length) == 0)
     | select(.media.externalServiceId != null)
-    | {type, id: .media.externalServiceId, seasons: [.seasons[]?.seasonNumber]}')
-  if [[ -z $stuck ]]; then
+    | .media.externalServiceId as $id
+    | if .type == "movie"
+      then {key: "movie:\($id)", app: "radarr", command: {name: "MoviesSearch", movieIds: [$id]}}
+      else .seasons[]?.seasonNumber as $season
+        | {key: "tv:\($id):\($season)", app: "sonarr", command: {name: "SeasonSearch", seriesId: $id, seasonNumber: $season}}
+      end')
+  if [[ -z $searches ]]; then
     _log "no stuck requests to re-search"
     return 0
   fi
-  local searches=0 request type id season
-  while IFS= read -r request; do
-    type=$(jq -r .type <<<"$request")
-    id=$(jq -r .id <<<"$request")
-    if [[ $type == movie ]]; then
-      (( searches++ < MAX_SEARCHES )) || break
-      api "$RADARR_URL" "$RADARR_API_KEY" POST /api/v3/command "{\"name\":\"MoviesSearch\",\"movieIds\":[$id]}" >/dev/null
-      _log "re-searching Radarr movie $id"
+  mkdir -p "$(dirname "$STATE_FILE")"
+  local state now done=0 search key last
+  state=$(cat "$STATE_FILE" 2>/dev/null || echo '{}')
+  now=$(date +%s)
+  while IFS= read -r search; do
+    key=$(jq -r .key <<<"$search")
+    last=$(jq -r --arg key "$key" '.[$key] // 0' <<<"$state")
+    if (( now - last < SEARCH_EVERY )); then
+      _log "$key searched $(( (now - last) / 3600 )) h ago; next search after $(( SEARCH_EVERY / 3600 )) h"
       continue
     fi
-    for season in $(jq -r '.seasons[]' <<<"$request"); do
-      (( searches++ < MAX_SEARCHES )) || break 2
-      api "$SONARR_URL" "$SONARR_API_KEY" POST /api/v3/command \
-        "{\"name\":\"SeasonSearch\",\"seriesId\":$id,\"seasonNumber\":$season}" >/dev/null
-      _log "re-searching Sonarr series $id season $season"
-    done
-  done <<<"$stuck"
+    (( done++ < MAX_SEARCHES )) || break
+    if [[ $(jq -r .app <<<"$search") == radarr ]]; then
+      api "$RADARR_URL" "$RADARR_API_KEY" POST /api/v3/command "$(jq -c .command <<<"$search")" >/dev/null
+    else
+      api "$SONARR_URL" "$SONARR_API_KEY" POST /api/v3/command "$(jq -c .command <<<"$search")" >/dev/null
+    fi
+    _log "re-searching $key"
+    state=$(jq --arg key "$key" --argjson now "$now" '.[$key] = $now' <<<"$state")
+  done <<<"$searches"
+  # Forget searches older than a week, so the file doesn't grow.
+  jq --argjson now "$now" 'with_entries(select($now - .value < 7 * 86400))' <<<"$state" >"$STATE_FILE"
 }
 
 main "$@"
