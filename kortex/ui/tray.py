@@ -55,12 +55,15 @@ class Tray(QObject):
         chat.checkDaemon()
 
     def _update(self) -> None:
-        up = self._chat.daemonUp
         mode = self._chat.mode
         self._modes[mode].setChecked(True)
-        self._spent.setText(f"Spent today: {self._chat.spentToday}" if up else "The daemon isn't running")
-        self._icon.setIcon(QIcon.fromTheme(ICON if up else ICON_DOWN))
+        problem = (
+            "the daemon isn't running" if not self._chat.daemonUp
+            else "the database is unavailable" if not self._chat.databaseUp
+            else None
+        )
+        self._spent.setText(problem.capitalize() if problem else f"Spent today: {self._chat.spentToday}")
+        self._icon.setIcon(QIcon.fromTheme(ICON_DOWN if problem else ICON))
         self._icon.setToolTip(
-            f"Kortex: {mode.capitalize()} mode, {self._chat.spentToday} today" if up
-            else "Kortex: the daemon isn't running"
+            f"Kortex: {problem}" if problem else f"Kortex: {mode.capitalize()} mode, {self._chat.spentToday} today"
         )

@@ -83,6 +83,7 @@ class ChatController(QObject):
         self._daemon_up = True
         self._attachment = ""  # a screenshot to send with the next message
         self._spent_today = Decimal(0)  # from /health, for the tray
+        self._database_up = True
         self._buffer = b""
         self._text_open = False  # whether streamed text extends the last assistant item
 
@@ -100,6 +101,7 @@ class ChatController(QObject):
     chats = Property("QVariantList", lambda self: self._chats, notify=chatsChanged)
     attachment = Property(str, lambda self: self._attachment, notify=changed)
     spentToday = Property(str, lambda self: f"${self._spent_today:.2f}", notify=changed)
+    databaseUp = Property(bool, lambda self: self._database_up, notify=changed)
 
     # -------------------------------------------------------- actions (QML)
 
@@ -167,6 +169,7 @@ class ChatController(QObject):
         self._request("GET", "/health", None, self._set_health, quiet=True)
 
     def _set_health(self, health: dict) -> None:
+        self._database_up = health.get("database") == "up"
         self._spent_today = Decimal(health.get("spent_today_usd") or 0)
         self.changed.emit()
 

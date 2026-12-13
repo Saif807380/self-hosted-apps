@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 from pydantic_ai import (
     AgentRunResultEvent,
@@ -64,7 +64,7 @@ from tools.recipes import RECIPES_DIR, recipe_toolset
 from tools.web import web_toolset
 
 from .config import Settings
-from .db import Database
+from .db import DATABASE_DOWN, Database
 from .fastpath import FastReply, fast_path
 from .policy import Policy, decide
 from .safety import Notify, desktop_toolset, notify_send
@@ -78,6 +78,7 @@ MAX_IMAGE_BYTES = 5 * 1024 * 1024
 TITLE_LENGTH = 60
 DENIED = "The user denied this action."
 FAST_PATH_MODEL = "fast-path"
+DATABASE_UNAVAILABLE = "The database is unavailable."
 
 
 class QueryBody(BaseModel):
@@ -149,10 +150,17 @@ def create_app(
     async def ready_store(request: Request) -> PostgresConversationStore:
         try:
             await request.app.state.db.ready()
-        except Exception as exc:
-            log.warning("database unavailable", exc_info=True)
-            raise HTTPException(503, "The database is unavailable.") from exc
+        except DATABASE_DOWN as exc:
+            raise HTTPException(503, DATABASE_UNAVAILABLE) from exc
         return request.app.state.store
+
+    async def handle_database_down(request: Request, exc: Exception) -> JSONResponse:
+        """Postgres went away after startup: say so (503), not a server error (500)."""
+        log.warning("database unavailable during %s %s: %s", request.method, request.url.path, exc)
+        return JSONResponse({"detail": DATABASE_UNAVAILABLE}, status_code=503)
+
+    for error in DATABASE_DOWN:
+        app.add_exception_handler(error, handle_database_down)
 
     Store = Annotated[PostgresConversationStore, Depends(ready_store)]
 
@@ -194,15 +202,21 @@ def create_app(
         await store.delete(chat_id)
 
     @app.post("/chats/{chat_id}/query")
-    async def query(chat_id: str, body: QueryBody, request: Request, store: Store) -> StreamingResponse:
-        conversation = await store.load(chat_id) or Conversation(conversation_id=chat_id)
+    async def query(chat_id: str, body: QueryBody, request: Request) -> StreamingResponse:
+        try:
+            store = await ready_store(request)
+            conversation = await store.load(chat_id) or Conversation(conversation_id=chat_id)
+        except (HTTPException, *DATABASE_DOWN):
+            # Desktop commands need no database: while it's down they still run, unsaved.
+            reply = await try_fast_path(body)
+            if reply is None:
+                raise HTTPException(503, DATABASE_UNAVAILABLE) from None
+            return sse(fast_reply(body, reply))
         if pending_approvals(conversation):
             raise HTTPException(409, "Approve or deny the pending action first.")
         title = body.text[:TITLE_LENGTH] if not conversation.messages else None
-        if desktop is not None and body.image_path is None:
-            reply = await fast_path(desktop, body.text)
-            if reply is not None:
-                return sse(fast_reply(store, conversation, body, reply, title))
+        if (reply := await try_fast_path(body)) is not None:
+            return sse(fast_reply(body, reply, store, conversation, title))
         await check_deep_cap(request, body.mode)
         return sse(run_turn(store, conversation, body.mode, prompt=build_prompt(body), title=title))
 
@@ -231,22 +245,33 @@ def create_app(
         })
         return sse(run_turn(store, conversation, mode, deferred=results))
 
+    async def try_fast_path(body: QueryBody) -> FastReply | None:
+        if desktop is None or body.image_path is not None:
+            return None
+        return await fast_path(desktop, body.text)
+
     async def fast_reply(
-        store: PostgresConversationStore, conversation: Conversation, body: QueryBody, reply: FastReply, title: str | None
+        body: QueryBody,
+        reply: FastReply,
+        store: PostgresConversationStore | None = None,
+        conversation: Conversation | None = None,
+        title: str | None = None,
     ) -> AsyncIterator[str]:
-        """A fast-path command's reply, saved as an ordinary exchange so later turns see it."""
+        """A fast-path command's reply, saved as an ordinary exchange so later turns see it,
+        unless there's no store (the database is down)."""
         if reply.ok:
             await notify(reply.text)
-        conversation.messages.extend([
-            ModelRequest(parts=[UserPromptPart(body.text)]),
-            ModelResponse(parts=[TextPart(reply.text)], model_name=FAST_PATH_MODEL),
-        ])
-        try:
-            await store.save(conversation)
-            details = {"metadata": {"mode": body.mode}} | ({"title": title} if title is not None else {})
-            await store.update(conversation.conversation_id, **details)
-        except Exception:
-            log.exception("saving fast-path reply failed")
+        if store is not None and conversation is not None:
+            conversation.messages.extend([
+                ModelRequest(parts=[UserPromptPart(body.text)]),
+                ModelResponse(parts=[TextPart(reply.text)], model_name=FAST_PATH_MODEL),
+            ])
+            try:
+                await store.save(conversation)
+                details = {"metadata": {"mode": body.mode}} | ({"title": title} if title is not None else {})
+                await store.update(conversation.conversation_id, **details)
+            except Exception:
+                log.exception("saving fast-path reply failed")
         yield sse_event("token", {"text": reply.text, "new_part": False})
         yield sse_event("done", {"usage": usage_json(RunUsage()), "cost_usd": "0", "fast_path": True})
 

@@ -38,7 +38,7 @@ from pydantic_ai import RunContext, Tool
 from pydantic_ai.toolsets import FunctionToolset
 
 from daemon.agent import Deps
-from daemon.db import Database
+from daemon.db import DATABASE_DOWN, Database
 
 from .files import DRIVE_MOUNT, DRIVE_REMOTE, HOME, shown_path
 
@@ -210,6 +210,8 @@ class Library:
             try:
                 await db.ready()
                 await self.extract_pending(db.pool)
+            except DATABASE_DOWN as exc:
+                log.warning("document extraction skipped, database unavailable: %s", exc)
             except Exception:
                 log.warning("document extraction round failed", exc_info=True)
             await asyncio.sleep(EVERY)

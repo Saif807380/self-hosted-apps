@@ -349,6 +349,12 @@ kortex/
 * The daemon runs from the venv (`.venv/bin/uvicorn`), with `.env.kortex` and `.env.postgres` as `EnvironmentFile`s, after `kortex-postgres` and `searxng`. `Restart=on-failure` (checked: killed with SIGKILL, back within 5 s).
 * **`NoNewPrivileges=yes`** on the daemon: nothing it runs can gain privileges, whatever `policy.toml` says. Apps it opens with `kstart` run in their own units, so they're unaffected.
 * **Tray icon** (`ui/tray.py`, in the chat window's process): a speech-bubble icon, or a warning icon while the daemon is down. Its tooltip and menu show the mode and today's spend (from `/health`, refreshed every minute and when the menu opens). Clicking opens or closes the chat; the menu also starts circle-to-search, switches mode, and quits the window (a clean exit, so systemd leaves it stopped until the next login).
+* **When Kortex's Postgres is down** (tested 2026-12-13 by stopping it twice):
+  * `/health` reports it; everything that needs the database answers **503 "The database is unavailable."** (the window shows that line), never a 500. Connections Postgres ended are discarded as they're handed out (`check_connection`), so a restart doesn't fail the next request.
+  * Fast-path desktop commands ("volume 40", "dark mode") still run, unsaved, after the 3 s connection timeout.
+  * The file catalogue and document extraction skip their rounds with a one-line warning and catch up afterwards.
+  * The tray shows the warning icon and "the database is unavailable" within a minute.
+  * Recovery is automatic: chats loaded again about a second after Postgres was back.
 * `scripts/install.sh` installs the Quadlets and both services (with the checkout's path filled in), runs `uv sync --frozen`, applies Spectacle's accept-on-release setting, and enables the services. It's safe to rerun.
 
 ---
@@ -415,7 +421,7 @@ Tasks are done one at a time, with approval between them (see `.claude/CLAUDE.md
 | **M1: Core daemon, chat window, KDE control** | Spike: Pydantic AI + Haiku 5.5 (effort, caching, one approval tool, image input). Spike: layer-shell window focus behaviour. Then the FastAPI daemon, mode router, fast path, Postgres conversation store, spend meter, `tools/kde_os.py`, safety tiers, the chat window, and the general command layer (FR-7). Shortcut: Meta+A. | Typing *"set brightness to 40%, enable dark mode, and open Firefox"* in the chat window does all three with `notify-send` feedback. A Tier 3 action shows an approval card. *"Always show the tab bar in Dolphin"* works with no new typed tool (recipe → `kwriteconfig6`), and after "Always allow" the same command runs again without a card. The window docks bottom-right, hides on focus loss and can go fullscreen. |
 | **M2: Circle-to-search** | Spectacle region capture → chat window, using the web search from FR-6. Shortcut: Meta+Shift+A. | Selecting an on-screen error message returns a web-sourced explanation in the chat window within about 3–5 s on Quick. |
 | **M3: Local files & Drive** | Task 1: file catalogue (local rescans + `rclone lsjson` for Drive) and `find_files` by name and metadata. Task 2: document text extraction in the background, `search_documents` and `read_document`, used only when names don't answer. | Kortex finds and summarizes a specific local PDF and a specific Drive document without loading whole files into context. |
-| **M4: systemd, tray & hardening** | User units for the daemon and UI (the catalogue runs inside the daemon); tray icon (status, mode, today's spend); daily cap; console budget alert; behaviour when Postgres is down. | Everything starts on Plasma login, survives restarts, and degrades cleanly when Postgres is down. |
+| **M4: systemd, tray & hardening** | User units for the daemon and UI (the catalogue runs inside the daemon); tray icon (status, mode, today's spend); Deep cap $0.50/day; console budget alert (set by the user); behaviour when Postgres is down (§5.8). | Everything starts on Plasma login, survives restarts, and degrades cleanly when Postgres is down. |
 | **M5: Voice** | Benchmark Parakeet vs faster-whisper; openWakeWord, VAD, KDE push-to-talk over D-Bus, kokoro-onnx streaming. Shortcut: **ask the user**. | Wake word and push-to-talk both work; first spoken word in about 2.5 s or less; no VRAM, or ≤ 1 GB if the GPU is used. |
 
 ---

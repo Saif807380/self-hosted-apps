@@ -8,7 +8,7 @@ models run locally.
 The plan, decisions and milestones are in
 [`plans/personal-assistant.md`](../plans/personal-assistant.md).
 
-**Status: M1–M3 done; M4 in progress (2026-12-13).** The daemon (chats,
+**Status: M1–M4 done (2026-12-13).** The daemon (chats,
 desktop tools, commands and recipes, web search, file and document search,
 approvals, spend log) and the chat window (**Meta+A**, circle-to-search
 **Meta+Shift+A**) run as systemd user services that start with the Plasma
@@ -86,6 +86,10 @@ systemctl --user restart kortex kortex-ui     # after pulling changes
 journalctl --user -u kortex -f                # the daemon's log
 ```
 
+If `kortex-postgres` is down, the window says "The database is unavailable",
+desktop commands like "volume 40" still work (unsaved), and everything
+recovers by itself when it's back.
+
 ## The daemon
 
 To run it by hand instead (stop the service first):
@@ -162,7 +166,8 @@ By hand (stop `kortex-ui` first):
 **Meta+A** shows and hides it; Escape hides it, and so does clicking anywhere
 else. **Meta+Shift+A** is circle-to-search: select a screen region and the
 window opens with it attached; ask about it, or press Enter for "What is this?".
-A tray icon shows whether the daemon is up (a warning icon when it isn't), the
+A tray icon shows whether the daemon and its database are up (a warning icon
+when either isn't), the
 mode and today's spend; click it to open the chat, or use its menu to switch
 mode or quit the window.
 
