@@ -55,13 +55,19 @@ from pydantic_ai.models import Model
 from pydantic_ai.toolsets import AbstractToolset
 from pydantic_ai.usage import RunUsage
 
-from .agent import DEFAULT_MODE, MODES, USAGE_LIMITS, Deps, anthropic_model, build_agent, cost_usd, model_settings
+from .agent import (
+    DEFAULT_MODE, MODES, USAGE_LIMITS, VOICE_INSTRUCTIONS, Deps, anthropic_model, build_agent, cost_usd, model_settings,
+)
 from tools.commands import Execute, command_toolset
 from tools.documents import Library, documents_toolset
 from tools.files import Catalogue, files_toolset
+from tools.inhibit import STATE_FILE, SleepBlocker
 from tools.kde_os import Desktop
 from tools.recipes import RECIPES_DIR, recipe_toolset
 from tools.web import web_toolset
+from voice import drop_idle
+from voice.listen import Listener
+from voice.speak import Sentences, Speaker
 
 from .config import Settings
 from .db import DATABASE_DOWN, Database
@@ -71,6 +77,11 @@ from .safety import Notify, desktop_toolset, notify_send
 from .store import PostgresConversationStore, allow_command, record_spend, spent_on_chat, spent_since
 
 log = logging.getLogger(__name__)
+# Kortex's own informational lines (extraction counts, voice timings) reach the journal;
+# libraries stay at warnings.
+logging.basicConfig(format="%(levelname)s %(name)s: %(message)s", level=logging.WARNING)
+for _name in ("daemon", "tools", "voice"):
+    logging.getLogger(_name).setLevel(logging.INFO)
 
 ModeName = Literal["quick", "normal", "deep"]
 IMAGE_TYPES = {"image/png", "image/jpeg", "image/webp", "image/gif"}
@@ -79,12 +90,16 @@ TITLE_LENGTH = 60
 DENIED = "The user denied this action."
 FAST_PATH_MODEL = "fast-path"
 DATABASE_UNAVAILABLE = "The database is unavailable."
+NEEDS_APPROVAL = "That needs your approval in the chat window."
+
+Event = tuple[str, dict]
 
 
 class QueryBody(BaseModel):
     text: str
     mode: ModeName = DEFAULT_MODE
     image_path: str | None = None
+    speak: bool = False  # a push-to-talk question: speak the reply aloud
 
 
 class ApproveBody(BaseModel):
@@ -103,12 +118,15 @@ def create_app(
     execute: Execute | None = None,
     recipes_dir: Path | None = None,
     workers: Sequence[Callable[[Database], Awaitable[None]]] = (),
+    listener: Listener | None = None,
+    speaker: Speaker | None = None,
 ) -> FastAPI:
     """`models` maps a mode to the model to run; tests pass a scripted one. With a `desktop`, the
     agent gets the desktop tools and common commands skip the model (fastpath.py). With a
     `policy`, it gets run_command (FR-7), which runs commands through `execute`. With a
     `recipes_dir`, it gets find_recipe and save_recipe. `workers` run in the background for
-    the daemon's lifetime, each given the database (the file catalogue, document text)."""
+    the daemon's lifetime, each given the database (the file catalogue, document text). A
+    `listener` and `speaker` give push-to-talk (/voice/*) and spoken replies."""
     if desktop is not None:
         toolsets = [*toolsets, desktop_toolset(desktop, notify)]
     if policy is not None:
@@ -211,14 +229,58 @@ def create_app(
             reply = await try_fast_path(body)
             if reply is None:
                 raise HTTPException(503, DATABASE_UNAVAILABLE) from None
-            return sse(fast_reply(body, reply))
+            return sse(maybe_spoken(body, fast_reply(body, reply)))
         if pending_approvals(conversation):
             raise HTTPException(409, "Approve or deny the pending action first.")
         title = body.text[:TITLE_LENGTH] if not conversation.messages else None
         if (reply := await try_fast_path(body)) is not None:
-            return sse(fast_reply(body, reply, store, conversation, title))
+            return sse(maybe_spoken(body, fast_reply(body, reply, store, conversation, title)))
         await check_deep_cap(request, body.mode)
-        return sse(run_turn(store, conversation, body.mode, prompt=build_prompt(body), title=title))
+        turn = run_turn(store, conversation, body.mode, prompt=build_prompt(body), title=title, speak=body.speak)
+        return sse(maybe_spoken(body, turn))
+
+    @app.post("/voice/listen", status_code=204)
+    async def listen() -> None:
+        """Push-to-talk pressed: stop any speech and start recording."""
+        if listener is None:
+            raise HTTPException(404, "Voice isn't set up.")
+        if speaker is not None:
+            await speaker.stop()
+        await listener.start()
+
+    @app.post("/voice/transcribe")
+    async def transcribe() -> dict:
+        """Push-to-talk released: what was said ("" for nothing)."""
+        if listener is None:
+            raise HTTPException(404, "Voice isn't set up.")
+        return {"text": await listener.stop()}
+
+    @app.post("/voice/quiet", status_code=204)
+    async def quiet() -> None:
+        if speaker is not None:
+            await speaker.stop()
+
+    def maybe_spoken(body: QueryBody, events: AsyncIterator[Event]) -> AsyncIterator[Event]:
+        return spoken(events) if body.speak and speaker is not None else events
+
+    async def spoken(events: AsyncIterator[Event]) -> AsyncIterator[Event]:
+        """A reply's events, passed through unchanged while its text is spoken sentence by sentence."""
+        await speaker.start()
+        sentences = Sentences()
+        try:
+            async for name, data in events:
+                if name == "token":
+                    for sentence in sentences.add(("\n" if data["new_part"] else "") + data["text"]):
+                        speaker.say(sentence)
+                elif name in ("approval_required", "error"):
+                    for sentence in sentences.rest():
+                        speaker.say(sentence)
+                    speaker.say(NEEDS_APPROVAL if name == "approval_required" else data["message"])
+                yield name, data
+        finally:
+            for sentence in sentences.rest():
+                speaker.say(sentence)
+            speaker.finish()
 
     @app.post("/chats/{chat_id}/approve")
     async def approve(chat_id: str, body: ApproveBody, request: Request, store: Store) -> StreamingResponse:
@@ -256,7 +318,7 @@ def create_app(
         store: PostgresConversationStore | None = None,
         conversation: Conversation | None = None,
         title: str | None = None,
-    ) -> AsyncIterator[str]:
+    ) -> AsyncIterator[Event]:
         """A fast-path command's reply, saved as an ordinary exchange so later turns see it,
         unless there's no store (the database is down)."""
         if reply.ok:
@@ -293,7 +355,8 @@ def create_app(
         prompt: str | list | None = None,
         deferred: DeferredToolResults | None = None,
         title: str | None = None,
-    ) -> AsyncIterator[str]:
+        speak: bool = False,
+    ) -> AsyncIterator[Event]:
         model = models(mode)
         start = conversation.usage
         result = None
@@ -303,6 +366,7 @@ def create_app(
                 prompt,
                 conversation=conversation,
                 deferred_tool_results=deferred,
+                instructions=VOICE_INSTRUCTIONS if speak else None,
                 deps=Deps(app.state.db.pool),
                 model=model,
                 model_settings=model_settings(mode),
@@ -445,18 +509,31 @@ def local_midnight() -> datetime:
     return datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
 
 
-def sse_event(name: str, data: dict) -> str:
-    return f"event: {name}\ndata: {json.dumps(data)}\n\n"
+def sse_event(name: str, data: dict) -> Event:
+    return name, data
 
 
-def sse(events: AsyncIterator[str]) -> StreamingResponse:
-    return StreamingResponse(events, media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
+def sse(events: AsyncIterator[Event]) -> StreamingResponse:
+    async def body() -> AsyncIterator[str]:
+        async for name, data in events:
+            yield f"event: {name}\ndata: {json.dumps(data)}\n\n"
+
+    return StreamingResponse(body(), media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
 
 
+listener, speaker = Listener(), Speaker()
+desktop = Desktop(blocker=SleepBlocker(state_file=STATE_FILE))  # remembers a block across restarts
 app = create_app(
-    desktop=Desktop(),
+    desktop=desktop,
     policy=Policy.load(),
     recipes_dir=RECIPES_DIR,
     toolsets=[web_toolset(), files_toolset(), documents_toolset()],
-    workers=[Catalogue().keep_fresh, Library().keep_extracted],
+    workers=[
+        Catalogue().keep_fresh,
+        Library().keep_extracted,
+        lambda db: drop_idle([listener.transcriber, speaker.synthesizer]),
+        lambda db: desktop.restore_sleep_block(),
+    ],
+    listener=listener,
+    speaker=speaker,
 )

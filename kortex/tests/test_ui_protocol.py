@@ -54,3 +54,8 @@ def test_a_screenshot_goes_with_the_question_or_the_default_one():
     assert query_body("", "deep", shot) == {"text": SCREENSHOT_QUESTION, "mode": "deep", "image_path": shot}
     assert query_body("hi", "quick") == {"text": "hi", "mode": "quick"}
     assert query_body("   ", "quick") is None
+
+
+def test_a_spoken_question_asks_for_a_spoken_reply():
+    assert query_body("what's the volume", "quick", speak=True) == {"text": "what's the volume", "mode": "quick", "speak": True}
+    assert "speak" not in query_body("what's the volume", "quick")

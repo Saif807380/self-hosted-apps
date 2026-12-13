@@ -94,3 +94,32 @@ async def test_keep_awake_is_a_fast_path_command_and_shows_in_status(bus, tmp_pa
     assert (await desktop.status())["sleep_blocked"] == {"until": None}
     assert (await fast_path(desktop, "allow sleep")).text == "Sleep and screen locking allowed again"
     assert (await desktop.status())["sleep_blocked"] is False
+
+
+async def test_a_block_survives_a_daemon_restart_with_its_end_time(tmp_path):
+    state = tmp_path / "sleep-block.json"
+    first_bus, second_bus = FakeBus(), FakeBus()
+    await blocker(first_bus, state_file=state).block("Watching a film", minutes=90)
+    first_bus.disconnect()  # the old process is gone, and its inhibitions with it
+
+    restarted = blocker(second_bus, state_file=state)
+    await restarted.restore()
+
+    assert restarted.active and restarted.reason == "Watching a film"
+    assert [member for _, member, _ in second_bus.calls] == ["Inhibit", "Inhibit"]
+    assert 89 <= (restarted.until - __import__("datetime").datetime.now()).total_seconds() / 60 <= 90
+
+
+async def test_allowing_sleep_forgets_the_block_and_an_ended_one_isnt_restored(tmp_path):
+    state = tmp_path / "sleep-block.json"
+    sleep = blocker(FakeBus(), state_file=state)
+    await sleep.block("x", minutes=None)
+    assert state.exists()
+    await sleep.release()
+    assert not state.exists()
+
+    state.write_text('{"reason": "old", "until": "2020-01-01T00:00:00"}')
+    bus = FakeBus()
+    stale = blocker(bus, state_file=state)
+    await stale.restore()
+    assert not stale.active and bus.calls == [] and not state.exists()
