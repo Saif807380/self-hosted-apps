@@ -8,8 +8,10 @@ models run locally.
 The plan, decisions and milestones are in
 [`plans/personal-assistant.md`](../plans/personal-assistant.md).
 
-**Status: M0 (foundation).** The assistant itself isn't built yet. What runs
-today are the two services it depends on.
+**Status: M1 done (2026-12-13).** The daemon works (chats, streaming replies,
+desktop tools, policy-governed commands and recipes, approvals, spend log) and
+so does the chat window (**Meta+A**). Next: M2, circle-to-search. Neither
+is a systemd service until M4; start them by hand as below. SearXNG and Postgres run as services already.
 
 > This directory used to be `cortex` — Ollama + Open WebUI + SearXNG. The local
 > models and Open WebUI were removed on 2026-12-13; SearXNG stayed, because
@@ -70,6 +72,68 @@ completely, including the password from `.env.postgres` being applied again.
 
 ---
 
+## The daemon
+
+```bash
+cd kortex
+uv run --env-file .env.kortex --env-file .env.postgres \
+  uvicorn daemon.app:app --host 127.0.0.1 --port 8765
+```
+
+`kortex/.env.kortex` holds `ANTHROPIC_API_KEY` (the same key as Trove's, mode
+600, gitignored). The API is described at the top of `daemon/app.py` and in the
+PRD §6. Migrations in `db/migrations/` apply at startup, or on first use if
+Postgres was down then.
+
+Quick check:
+
+```bash
+curl -s 127.0.0.1:8765/health
+```
+
+### Commands, policy and recipes
+
+Anything the typed tools don't cover goes through `run_command` (PRD FR-7): one
+program and its arguments, no shell, secrets removed from its environment,
+output capped. `policy.toml` decides what runs silently, what runs with a
+notification, what always asks and what's refused; edit it and restart the
+daemon. Everything else shows an approval card with **Allow once / Always
+allow / Deny**. "Always allow" stores that exact command in the
+`allowed_commands` table; ask Kortex to list or forget them, or:
+
+```bash
+psql -h 127.0.0.1 -p 5433 -U kortex kortex -c 'SELECT id, argv, last_used FROM allowed_commands'
+```
+
+`recipes/*.md` are how-to notes the model looks up with `find_recipe`. They
+grant no permissions. Kortex offers to save new ones; saved ones appear in
+`recipes/` for you to review and commit.
+
+## The chat window
+
+```bash
+/usr/bin/python3 kortex/ui/main.py
+```
+
+**Meta+A** shows and hides it; Escape hides it, and so does clicking anywhere
+else. It runs on the **system** Python and its `pyside6` package, not the uv
+venv: pip's PySide6 bundles its own Qt, which can't load KDE's layer-shell and
+Breeze modules. The window registers Meta+A itself, so the shortcut does
+nothing while the window process isn't running, and it can be rebound in
+System Settings → Shortcuts → Kortex.
+
+### Tests
+
+```bash
+cd kortex
+uv run --env-file .env.postgres pytest
+```
+
+They run against a throwaway `kortex_test` database on kortex-postgres, with a
+scripted model in place of Claude, so they cost nothing.
+
+---
+
 ## Troubleshooting
 
 ### SearXNG returns nothing to a client
@@ -104,9 +168,17 @@ kortex/
 ├── searxng/settings.yml            template, @SEARXNG_SECRET@ placeholder
 ├── db/
 │   ├── init/                       first-boot SQL (extensions)
-│   └── migrations/                 schema, applied by the daemon (M1+)
+│   └── migrations/                 schema, applied by the daemon at startup
+├── daemon/                         the API (FastAPI + Pydantic AI), safety tiers, policy, fast path
+├── tools/                          desktop controls, keep-awake, run_command, recipes
+├── policy.toml                     which commands run without asking
+├── recipes/                        how-to notes for find_recipe
+├── ui/                             the chat window (system PySide6 + QML)
+├── tests/                          pytest, against a throwaway kortex_test database
+├── pyproject.toml, uv.lock
 ├── scripts/install.sh              installs units, renders settings, sets +C
 ├── .env.example                    documents every .env.* file
 ├── .env.searxng                    gitignored, mode 600
-└── .env.postgres                   gitignored, mode 600
+├── .env.postgres                   gitignored, mode 600
+└── .env.kortex                     ANTHROPIC_API_KEY; gitignored, mode 600
 ```
