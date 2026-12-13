@@ -48,6 +48,16 @@ ApplicationWindow {
             input.forceActiveFocus()
     }
 
+    // Circle-to-search: a region was just captured and attached; open ready to type.
+    function showForCapture() {
+        showHistory = false
+        show()
+        requestActivate()
+        chat.checkDaemon()
+        messages.follow = true
+        input.forceActiveFocus()
+    }
+
     // The approval card waiting for a decision, if any: it gets the keyboard.
     property var pendingCard: null
 
@@ -386,6 +396,35 @@ ApplicationWindow {
                 }
             }
 
+            // ------------------------------------------------- attachment
+            RowLayout {
+                Layout.fillWidth: true
+                visible: !win.showHistory && chat.attachment !== ""
+                spacing: 8
+                Image {
+                    source: chat.attachment ? "file://" + chat.attachment : ""
+                    cache: false
+                    asynchronous: true
+                    fillMode: Image.PreserveAspectFit
+                    Layout.preferredHeight: 72
+                    Layout.preferredWidth: 128
+                    Layout.alignment: Qt.AlignVCenter
+                }
+                Label {
+                    Layout.fillWidth: true
+                    text: "Screenshot attached. Ask about it, or press Enter for “What is this?”"
+                    wrapMode: Text.Wrap
+                    font.pointSize: win.smallSize
+                    opacity: 0.75
+                }
+                ToolButton {
+                    icon.name: "edit-delete-remove"
+                    onClicked: chat.clearAttachment()
+                    ToolTip.visible: hovered
+                    ToolTip.text: "Remove the screenshot"
+                }
+            }
+
             // ------------------------------------------------------ input
             RowLayout {
                 Layout.fillWidth: true
@@ -418,7 +457,7 @@ ApplicationWindow {
                 ToolButton {
                     visible: !chat.busy
                     icon.name: "document-send"
-                    enabled: input.text.trim().length > 0
+                    enabled: input.text.trim().length > 0 || chat.attachment !== ""
                     onClicked: win.send()
                     ToolTip.visible: hovered
                     ToolTip.text: "Send (Enter)"
@@ -428,7 +467,7 @@ ApplicationWindow {
     }
 
     function send() {
-        if (chat.busy || input.text.trim().length === 0)
+        if (chat.busy || (input.text.trim().length === 0 && chat.attachment === ""))
             return
         messages.follow = true
         chat.send(input.text)

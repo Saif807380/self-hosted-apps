@@ -67,9 +67,10 @@ Build **Kortex**, a local-first `systemd --user` daemon that connects Claude mod
 
 ### FR-2: Screen-Region Search ("Circle to Search")
 
-* **FR-2.1 Capture:** A global shortcut (TBD) runs Spectacle's own rectangular region picker in the background (`spectacle -b -n -r -o <tmpfile>`; flags to be confirmed at implementation).
-* **FR-2.2 Query:** The cropped image opens in the chat window with a prompt bar. Pressing `Enter` on an empty prompt sends *"Identify this and search the web for relevant details"*.
-* **FR-2.3 Model:** Claude Haiku 5.5 (vision) with the web search tool (FR-6). Deep mode switches to Sonnet 5.5.
+* **FR-2.1 Capture:** **Meta+Shift+A** (chosen 2026-12-13; it was freed from Plasma's "Walk through activities (Reverse)") hides the chat window so it isn't in the shot, then runs Spectacle's own region picker in the background: `spectacle --region --background --nonotify --output <file>`. Escape cancels and nothing happens. Spectacle's "Accept on click-and-release" (`useReleaseToCapture=true` in `[General]` of `spectaclerc`) must be on, or Spectacle waits for an Accept click after the selection; it's a Spectacle-wide setting, so it applies to its own region captures too (set 2026-12-13; M4's setup should apply it). The window process registers the shortcut with kglobalaccel, so it can be rebound in System Settings → Shortcuts → Kortex.
+* **FR-2.2 Ask:** The window opens with the screenshot attached as a thumbnail and the cursor in the message box, so you can ask something specific ("translate this", "why does this fail?"). Pressing `Enter` on an empty box sends *"What is this? Explain it, and search the web if that helps."* The thumbnail can be removed before sending.
+* **FR-2.3 Model:** the chat's current mode (Quick by default: Haiku 5.5 reads images), with the web search tools (FR-6).
+* **FR-2.4 Storage:** screenshots are written to `$XDG_RUNTIME_DIR/kortex` (a per-user, mode-700 folder on a tmpfs cleared at logout). Each new capture deletes the previous ones; the daemon has already read the image and stored it with the chat.
 
 ### FR-3: Local Files & Google Drive
 
@@ -391,7 +392,7 @@ Tasks are done one at a time, with approval between them (see `.claude/CLAUDE.md
 | --- | --- | --- |
 | **M0: Cleanup & foundation** | Rename `cortex/` → `kortex/` and keep SearXNG (unit name unchanged). Remove Ollama, Open WebUI, modelfiles, bench and serve scripts, and the tailscale serve on 8443. Update CONTEXT-MAP, Trove and Beszel docs. Add the `kortex-postgres` Quadlet with pgvector and the `uv` project skeleton. | SearXNG still serves Trove. `kortex-postgres` listens only on `127.0.0.1:5433` with `vector` installed. Ollama and Open WebUI are fully removed (disk space recovered). |
 | **M1: Core daemon, chat window, KDE control** | Spike: Pydantic AI + Haiku 5.5 (effort, caching, one approval tool, image input). Spike: layer-shell window focus behaviour. Then the FastAPI daemon, mode router, fast path, Postgres conversation store, spend meter, `tools/kde_os.py`, safety tiers, the chat window, and the general command layer (FR-7). Shortcut: Meta+A. | Typing *"set brightness to 40%, enable dark mode, and open Firefox"* in the chat window does all three with `notify-send` feedback. A Tier 3 action shows an approval card. *"Always show the tab bar in Dolphin"* works with no new typed tool (recipe → `kwriteconfig6`), and after "Always allow" the same command runs again without a card. The window docks bottom-right, hides on focus loss and can go fullscreen. |
-| **M2: Circle-to-search** | Spectacle region capture → chat window, using the web search from FR-6. Shortcut: **ask the user**. | Selecting an on-screen error message returns a web-sourced explanation in the chat window within about 3–5 s on Quick. |
+| **M2: Circle-to-search** | Spectacle region capture → chat window, using the web search from FR-6. Shortcut: Meta+Shift+A. | Selecting an on-screen error message returns a web-sourced explanation in the chat window within about 3–5 s on Quick. |
 | **M3: Local files & Drive** | `fd`/`rg`/`read_file_chunk` with caps; indexer (watchdog for local folders, polling for Drive) → pgvector + tsvector; RRF search. | Kortex finds and summarizes a specific local PDF and a specific Drive document without loading whole files into context. |
 | **M4: systemd, tray & hardening** | User units for daemon, UI and indexer; tray icon (status, mode, today's spend); daily cap; console budget alert; behaviour when Postgres is down. | Everything starts on Plasma login, survives restarts, and degrades cleanly when Postgres is down. |
 | **M5: Voice** | Benchmark Parakeet vs faster-whisper; openWakeWord, VAD, KDE push-to-talk over D-Bus, kokoro-onnx streaming. Shortcut: **ask the user**. | Wake word and push-to-talk both work; first spoken word in about 2.5 s or less; no VRAM, or ≤ 1 GB if the GPU is used. |
@@ -410,6 +411,6 @@ Tasks are done one at a time, with approval between them (see `.claude/CLAUDE.md
 
 ## 10. Open Questions
 
-* **Shortcuts:** region search (M2), push-to-talk and wake-word mute (M5). Asked at each milestone. (Chat toggle: Meta+A.)
+* **Shortcuts:** push-to-talk and wake-word mute (M5), asked then. (Chat toggle: Meta+A. Region search: Meta+Shift+A.)
 * **Search scope:** which `~/gdrive` folders to index (M3).
 * **Daily Deep cap:** the default is $1/day; confirm in M4.

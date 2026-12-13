@@ -13,6 +13,17 @@ An item is a dict with a `kind`:
 import json
 import shlex
 
+# Sent when the user presses Enter on an empty box with a screenshot attached (PRD FR-2.2).
+SCREENSHOT_QUESTION = "What is this? Explain it, and search the web if that helps."
+
+
+def query_body(text: str, mode: str, image_path: str = "") -> dict | None:
+    """The /query request for what the user typed, or None if there's nothing to send."""
+    text = text.strip() or (SCREENSHOT_QUESTION if image_path else "")
+    if not text:
+        return None
+    return {"text": text, "mode": mode} | ({"image_path": image_path} if image_path else {})
+
 
 def parse_event(block: bytes) -> tuple[str, dict]:
     """One server-sent event, "event: <name>\\ndata: <json>"."""

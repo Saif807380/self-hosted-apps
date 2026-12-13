@@ -18,6 +18,7 @@ KGLOBALACCEL = ("org.kde.kglobalaccel", "/kglobalaccel", "org.kde.KGlobalAccel")
 COMPONENT_IFACE = "org.kde.kglobalaccel.Component"
 SET_PRESENT, IS_DEFAULT = 2, 8  # KGlobalAccel::SetShortcutFlag
 META = 0x10000000  # Qt::MetaModifier; a key is modifiers | Qt::Key
+SHIFT = 0x02000000  # Qt::ShiftModifier
 
 
 class GlobalShortcut(QObject):
