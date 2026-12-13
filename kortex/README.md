@@ -8,8 +8,8 @@ models run locally.
 The plan, decisions and milestones are in
 [`plans/personal-assistant.md`](../plans/personal-assistant.md).
 
-**Status: M1 in progress.** The daemon's API works (chats, streaming replies,
-approvals, spend log); it has no desktop tools or chat window yet, and isn't a
+**Status: M1 in progress.** The daemon works (chats, streaming replies, desktop
+tools, approvals, spend log); it has no chat window yet, and isn't a
 systemd service until M4. SearXNG and Postgres run as services already.
 
 > This directory used to be `cortex` — Ollama + Open WebUI + SearXNG. The local
@@ -137,7 +137,8 @@ kortex/
 ├── db/
 │   ├── init/                       first-boot SQL (extensions)
 │   └── migrations/                 schema, applied by the daemon at startup
-├── daemon/                         the API (FastAPI + Pydantic AI)
+├── daemon/                         the API (FastAPI + Pydantic AI), safety tiers, fast path
+├── tools/                          typed desktop controls (kde_os.py)
 ├── tests/                          pytest, against a throwaway kortex_test database
 ├── pyproject.toml, uv.lock
 ├── scripts/install.sh              installs units, renders settings, sets +C

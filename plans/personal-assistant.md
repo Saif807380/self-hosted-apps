@@ -81,12 +81,12 @@ Build **Kortex**, a local-first `systemd --user` daemon that connects Claude mod
 
 ### FR-4: Deterministic OS & KDE Plasma 6 Control
 
-* **FR-4.1 App launch:** Index `.desktop` entries in `/usr/share/applications` and `~/.local/share/applications`. Launch apps detached from the daemon with `systemd-run --user --scope gtk-launch <app_id>`.
+* **FR-4.1 App launch:** Index `.desktop` entries in `/usr/share/applications`, Flatpak's exports and `~/.local/share/applications` (hidden and `NoDisplay` entries skipped). Launch with `kstart --application <app_id>`: KDE's launcher puts each app in its own systemd unit, so it outlives the daemon (confirmed in task 4).
 * **FR-4.2 Typed system tools** (no unrestricted shell):
   * **Audio:** `wpctl` (set or step volume, toggle mute, switch output)
-  * **Display:** `qdbus6 org.kde.ScreenBrightness` / `kscreen-doctor` (brightness per monitor or for all), Night Color through `kglobalaccel`, `plasma-apply-colorscheme` (BreezeDark / BreezeLight)
+  * **Display:** `org.kde.ScreenBrightness` over D-Bus (each display has its own scale; the LG monitor's is 0–10,000 via DDC), Night Color through the `Toggle Night Color` shortcut (it inhibits rather than disables, so state is `enabled and not inhibited`), `plasma-apply-colorscheme` (BreezeDark / BreezeLight)
   * **Connectivity & media:** `nmcli`, `bluetoothctl`, `playerctl`
-  * **Power:** `loginctl lock-session`, `systemctl suspend`
+  * **Power:** lock through `org.freedesktop.ScreenSaver.Lock`, suspend through PowerDevil's `suspendToRam`. Not `loginctl lock-session` or `systemctl suspend`: a systemd user service has no login session, which those need.
 * **FR-4.3 Three safety tiers**, enforced in code and not by the prompt:
   * **Tier 1 `READ_ONLY`:** runs silently (status queries, searches, reading files).
   * **Tier 2 `SAFE_MUTATE`:** runs, then shows a toast via `notify-send` (volume, brightness, theme, launching apps).
@@ -243,14 +243,15 @@ kortex/
 ├── .env.example                # documents every .env.* file
 ├── daemon/
 │   ├── app.py                  # FastAPI: /chats, /chats/{id}/query and /approve, /health
-│   ├── agent.py                # Pydantic AI agent, modes, prices, fast path
+│   ├── agent.py                # Pydantic AI agent, modes, prices
+│   ├── fastpath.py             # common commands handled without a model
 │   ├── config.py               # settings from the environment
 │   ├── db.py                   # connection pool, migrations
 │   ├── store.py                # Postgres ConversationStore + spend log
-│   └── safety.py               # tier definitions, notify-send
+│   └── safety.py               # DESKTOP_TIERS (which tool is in which tier), notify-send
 ├── tests/                      # pytest; a throwaway kortex_test database
 ├── tools/
-│   ├── kde_os.py               # typed KDE / PipeWire / NM / power / app launch
+│   ├── kde_os.py               # typed KDE / PipeWire / NM / Bluetooth / media / power / app launch
 │   ├── files.py                # fd, rg, read_file_chunk, index search (RRF)
 │   └── web.py                  # SearXNG tool
 ├── indexer/

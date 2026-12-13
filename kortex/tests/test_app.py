@@ -13,6 +13,8 @@ from pydantic_ai.usage import RunUsage
 
 from daemon.app import create_app, turn_limits
 from daemon.config import Settings
+from tests.fakes import FakeRun
+from tools.kde_os import Desktop
 
 deleted: list[str] = []
 
@@ -191,3 +193,30 @@ def test_tool_limits_apply_to_each_turn_not_the_whole_conversation():
     limits = turn_limits(RunUsage(requests=10, tool_calls=7))
 
     assert (limits.request_limit, limits.tool_calls_limit) == (18, 13)
+
+
+def test_a_common_command_skips_the_model_and_is_saved(settings):
+    def no_model(mode):
+        raise AssertionError("the fast path must not call a model")
+
+    notified: list[str] = []
+
+    async def notify(message: str) -> None:
+        notified.append(message)
+
+    run = FakeRun()
+    app = create_app(settings, models=no_model, desktop=Desktop(run=run, app_dirs=[]), notify=notify)
+    with TestClient(app) as client:
+        chat = new_chat(client)
+
+        stream = events(ask(client, chat, "volume 40"))
+
+        assert reply_text(stream) == "Volume set to 40%"
+        assert stream[-1] == ("done", {"usage": stream[-1][1]["usage"], "cost_usd": "0", "fast_path": True})
+        assert notified == ["Volume set to 40%"]
+        assert run.changes() == ["wpctl set-volume @DEFAULT_AUDIO_SINK@ 40%"]
+        saved = client.get(f"/chats/{chat}").json()
+        assert [(m["role"], m["text"]) for m in saved["messages"]] == [
+            ("user", "volume 40"), ("assistant", "Volume set to 40%"),
+        ]
+    assert spend_rows(settings) == []

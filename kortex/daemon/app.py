@@ -47,8 +47,12 @@ from pydantic_ai.toolsets import AbstractToolset
 from pydantic_ai.usage import RunUsage
 
 from .agent import DEFAULT_MODE, MODES, USAGE_LIMITS, anthropic_model, build_agent, cost_usd, model_settings
+from tools.kde_os import Desktop
+
 from .config import Settings
 from .db import Database
+from .fastpath import FastReply, fast_path
+from .safety import Notify, desktop_toolset, notify_send
 from .store import PostgresConversationStore, record_spend, spent_since
 
 log = logging.getLogger(__name__)
@@ -58,6 +62,7 @@ IMAGE_TYPES = {"image/png", "image/jpeg", "image/webp", "image/gif"}
 MAX_IMAGE_BYTES = 5 * 1024 * 1024
 TITLE_LENGTH = 60
 DENIED = "The user denied this action."
+FAST_PATH_MODEL = "fast-path"
 
 
 class QueryBody(BaseModel):
@@ -75,8 +80,13 @@ def create_app(
     *,
     models: Callable[[str], Model] = anthropic_model,
     toolsets: Sequence[AbstractToolset] = (),
+    desktop: Desktop | None = None,
+    notify: Notify = notify_send,
 ) -> FastAPI:
-    """`models` maps a mode to the model to run; tests pass a scripted one."""
+    """`models` maps a mode to the model to run; tests pass a scripted one. With a `desktop`, the
+    agent gets the desktop tools and common commands skip the model (fastpath.py)."""
+    if desktop is not None:
+        toolsets = [*toolsets, desktop_toolset(desktop, notify)]
     agent = build_agent(toolsets)
 
     @asynccontextmanager
@@ -149,8 +159,12 @@ def create_app(
         conversation = await store.load(chat_id) or Conversation(conversation_id=chat_id)
         if pending_approvals(conversation):
             raise HTTPException(409, "Approve or deny the pending action first.")
-        await check_deep_cap(request, body.mode)
         title = body.text[:TITLE_LENGTH] if not conversation.messages else None
+        if desktop is not None and body.image_path is None:
+            reply = await fast_path(desktop, body.text)
+            if reply is not None:
+                return sse(fast_reply(store, conversation, body, reply, title))
+        await check_deep_cap(request, body.mode)
         return sse(run_turn(store, conversation, body.mode, prompt=build_prompt(body), title=title))
 
     @app.post("/chats/{chat_id}/approve")
@@ -170,6 +184,25 @@ def create_app(
             approvals={call_id: True if ok else ToolDenied(DENIED) for call_id, ok in body.decisions.items()}
         )
         return sse(run_turn(store, conversation, mode, deferred=results))
+
+    async def fast_reply(
+        store: PostgresConversationStore, conversation: Conversation, body: QueryBody, reply: FastReply, title: str | None
+    ) -> AsyncIterator[str]:
+        """A fast-path command's reply, saved as an ordinary exchange so later turns see it."""
+        if reply.ok:
+            await notify(reply.text)
+        conversation.messages.extend([
+            ModelRequest(parts=[UserPromptPart(body.text)]),
+            ModelResponse(parts=[TextPart(reply.text)], model_name=FAST_PATH_MODEL),
+        ])
+        try:
+            await store.save(conversation)
+            details = {"metadata": {"mode": body.mode}} | ({"title": title} if title is not None else {})
+            await store.update(conversation.conversation_id, **details)
+        except Exception:
+            log.exception("saving fast-path reply failed")
+        yield sse_event("token", {"text": reply.text, "new_part": False})
+        yield sse_event("done", {"usage": usage_json(RunUsage()), "cost_usd": "0", "fast_path": True})
 
     async def check_deep_cap(request: Request, mode: str) -> None:
         if mode != "deep":
@@ -337,4 +370,4 @@ def sse(events: AsyncIterator[str]) -> StreamingResponse:
     return StreamingResponse(events, media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
 
 
-app = create_app()
+app = create_app(desktop=Desktop())
