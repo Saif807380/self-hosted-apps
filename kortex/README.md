@@ -9,8 +9,8 @@ The plan, decisions and milestones are in
 [`plans/personal-assistant.md`](../plans/personal-assistant.md).
 
 **Status: M1 in progress.** The daemon works (chats, streaming replies, desktop
-tools, approvals, spend log); it has no chat window yet, and isn't a
-systemd service until M4. SearXNG and Postgres run as services already.
+tools, approvals, spend log) and so does the chat window (**Meta+A**). Neither
+is a systemd service until M4; start them by hand as below. SearXNG and Postgres run as services already.
 
 > This directory used to be `cortex` — Ollama + Open WebUI + SearXNG. The local
 > models and Open WebUI were removed on 2026-12-13; SearXNG stayed, because
@@ -90,6 +90,19 @@ Quick check:
 curl -s 127.0.0.1:8765/health
 ```
 
+## The chat window
+
+```bash
+/usr/bin/python3 kortex/ui/main.py
+```
+
+**Meta+A** shows and hides it; Escape hides it, and so does clicking anywhere
+else. It runs on the **system** Python and its `pyside6` package, not the uv
+venv: pip's PySide6 bundles its own Qt, which can't load KDE's layer-shell and
+Breeze modules. The window registers Meta+A itself, so the shortcut does
+nothing while the window process isn't running, and it can be rebound in
+System Settings → Shortcuts → Kortex.
+
 ### Tests
 
 ```bash
@@ -139,6 +152,7 @@ kortex/
 │   └── migrations/                 schema, applied by the daemon at startup
 ├── daemon/                         the API (FastAPI + Pydantic AI), safety tiers, fast path
 ├── tools/                          typed desktop controls (kde_os.py)
+├── ui/                             the chat window (system PySide6 + QML)
 ├── tests/                          pytest, against a throwaway kortex_test database
 ├── pyproject.toml, uv.lock
 ├── scripts/install.sh              installs units, renders settings, sets +C

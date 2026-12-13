@@ -91,6 +91,7 @@ def test_reply_streams_and_the_chat_is_saved(client):
     assert stream[-1][0] == "done"
     saved = client.get(f"/chats/{chat}").json()
     assert saved["title"] == "hi"
+    assert Decimal(saved["cost_usd"]) == 0  # scripted models are free
     assert [(m["role"], m.get("text")) for m in saved["messages"]] == [("user", "hi"), ("assistant", "Hello there.")]
     assert [c["id"] for c in client.get("/chats").json()] == [chat]
 
@@ -141,6 +142,9 @@ def test_a_denied_tool_never_runs(client):
 
     assert deleted == []
     assert "denied" in reply_text(resumed)
+    assert ("tool_result", {"tool_call_id": "call_1", "tool_name": "delete_file", "denied": True}) in resumed
+    [tool] = [m for m in client.get(f"/chats/{chat}").json()["messages"] if m["role"] == "tool"]
+    assert tool["denied"] is True
 
 
 def test_deep_mode_stops_at_the_daily_cap(client, settings):

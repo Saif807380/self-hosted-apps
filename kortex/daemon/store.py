@@ -187,6 +187,15 @@ async def record_spend(
         )
 
 
+async def spent_on_chat(pool: AsyncConnectionPool, conversation_id: str) -> Decimal:
+    async with pool.connection() as conn:
+        cursor = await conn.execute(
+            "SELECT coalesce(sum(cost_usd), 0) FROM spend WHERE conversation_id = %s", (conversation_id,)
+        )
+        (total,) = await cursor.fetchone()
+    return total
+
+
 async def spent_since(pool: AsyncConnectionPool, since: datetime, *, mode: str | None = None) -> Decimal:
     async with pool.connection() as conn:
         cursor = await conn.execute(

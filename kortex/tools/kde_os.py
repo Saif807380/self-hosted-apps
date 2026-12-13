@@ -22,6 +22,8 @@ from typing import Annotated, Literal
 from pydantic import Field
 from pydantic_ai import ModelRetry
 
+from .inhibit import InhibitFailed, SleepBlocker
+
 Run = Callable[[Sequence[str]], Awaitable[str]]
 
 SINK = "@DEFAULT_AUDIO_SINK@"
@@ -78,16 +80,19 @@ class Display:
 
 
 class Desktop:
-    def __init__(self, run: Run = run, app_dirs: Sequence[Path] = APP_DIRS) -> None:
+    def __init__(self, run: Run = run, app_dirs: Sequence[Path] = APP_DIRS, blocker: SleepBlocker | None = None) -> None:
         self._run = run
         self._app_dirs = app_dirs
+        self._blocker = blocker or SleepBlocker()
 
     # ------------------------------------------------------------ read-only
 
     async def status(self) -> dict:
-        """Volume, mute, audio output, brightness, Night Color, colour scheme, Wi-Fi, Bluetooth and
-        media, in one call. Use it for any question about the desktop's current state."""
+        """Volume, mute, audio output, brightness, Night Color, colour scheme, Wi-Fi, Bluetooth,
+        media, and whether Kortex is blocking sleep, in one call. Use it for any question about the
+        desktop's current state."""
         parts = {
+            "sleep_blocked": self._sleep_blocked(),
             "audio": self._audio(),
             "brightness": self._brightness(),
             "night_color_on": self._night_color_on(),
@@ -208,6 +213,27 @@ class Desktop:
         labels = {"play-pause": "Play/pause", "next": "Next track", "previous": "Previous track"}
         return labels.get(action, action.capitalize())
 
+    async def block_sleep(
+        self,
+        minutes: Annotated[int | None, Field(ge=1, le=1440, description="omit to block until allowed again")] = None,
+        reason: str = "Asked in Kortex",
+    ) -> str:
+        """Keep the computer awake: block automatic sleep and screen locking ("caffeine"), for some
+        minutes or until allow_sleep. Locking or suspending on request still works."""
+        try:
+            await self._blocker.block(reason, minutes)
+        except InhibitFailed as exc:
+            raise CommandFailed(str(exc)) from exc
+        until = self._blocker.until
+        return f"Sleep and screen locking blocked until {until:%H:%M}" if until else "Sleep and screen locking blocked"
+
+    async def allow_sleep(self) -> str:
+        """Undo block_sleep: let the computer sleep and lock on idle again."""
+        if not self._blocker.active:
+            return "Sleep and screen locking weren't blocked"
+        await self._blocker.release()
+        return "Sleep and screen locking allowed again"
+
     async def lock_screen(self) -> str:
         """Lock the screen."""
         await self._run(["qdbus6", "org.freedesktop.ScreenSaver", "/ScreenSaver", "org.freedesktop.ScreenSaver.Lock"])
@@ -225,6 +251,11 @@ class Desktop:
         return "Suspending"
 
     # ------------------------------------------------------------------ state
+
+    async def _sleep_blocked(self) -> dict | bool:
+        if not self._blocker.active:
+            return False
+        return {"until": self._blocker.until.strftime("%H:%M") if self._blocker.until else None}
 
     async def _audio(self) -> dict:
         percent, muted = parse_volume(await self._run(["wpctl", "get-volume", SINK]))

@@ -26,7 +26,7 @@ DESKTOP_TIERS: dict[str, tuple[str, ...]] = {
     "safe": (
         "set_volume", "change_volume", "set_muted", "set_audio_output", "set_brightness",
         "set_night_color", "set_color_scheme", "launch_app", "set_wifi", "set_bluetooth",
-        "connect_bluetooth_device", "control_media", "lock_screen",
+        "connect_bluetooth_device", "control_media", "block_sleep", "allow_sleep", "lock_screen",
     ),
     "privileged": ("suspend",),
 }

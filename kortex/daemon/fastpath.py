@@ -64,6 +64,14 @@ async def _media(d: Desktop, m: re.Match) -> str:
     return await d.control_media(action)
 
 
+async def _keep_awake(d: Desktop, m: re.Match) -> str:
+    return await d.block_sleep()
+
+
+async def _allow_sleep(d: Desktop, m: re.Match) -> str:
+    return await d.allow_sleep()
+
+
 async def _lock(d: Desktop, m: re.Match) -> str:
     return await d.lock_screen()
 
@@ -81,6 +89,10 @@ COMMANDS: list[tuple[re.Pattern, Action]] = [(re.compile(p), a) for p, a in [
     (r"(?:open|launch|start) (?:the )?(.+?)(?: app)?", _open),
     (r"(play|pause|resume|next|previous|skip)(?: (?:the )?(?:track|song|music|media))?", _media),
     (r"lock (?:the |my )?(?:screen|computer|pc)", _lock),
+    (r"keep (?:the |my )?(?:computer|pc|screen|laptop) awake|block sleep(?: and (?:screen )?lock(?:ing)?)?|caffeine on",
+     _keep_awake),
+    (r"allow sleep(?: and (?:screen )?lock(?:ing)?)?|caffeine off|stop keeping (?:it|the computer|the screen) awake",
+     _allow_sleep),
 ]]
 
 

@@ -55,7 +55,7 @@ Build **Kortex**, a local-first `systemd --user` daemon that connects Claude mod
 
 ### FR-1: Floating Chat Window (primary UI)
 
-* **FR-1.1 Toggle:** A global shortcut (TBD) shows and hides the chat window.
+* **FR-1.1 Toggle:** **Meta+A** shows and hides the chat window (chosen 2026-12-13). The window process registers it with kglobalaccel, so it appears in System Settings → Shortcuts → Kortex and can be rebound there.
 * **FR-1.2 Placement:** Docked to the **bottom-right corner of the active screen** with a margin. Compact by default (about 420×600 px logical).
 * **FR-1.3 Dismissal:** The window **hides when it loses focus**. The conversation is kept and reappears on the next toggle.
 * **FR-1.4 Fullscreen:** A control expands the window to fill the active screen and back.
@@ -86,6 +86,7 @@ Build **Kortex**, a local-first `systemd --user` daemon that connects Claude mod
   * **Audio:** `wpctl` (set or step volume, toggle mute, switch output)
   * **Display:** `org.kde.ScreenBrightness` over D-Bus (each display has its own scale; the LG monitor's is 0–10,000 via DDC), Night Color through the `Toggle Night Color` shortcut (it inhibits rather than disables, so state is `enabled and not inhibited`), `plasma-apply-colorscheme` (BreezeDark / BreezeLight)
   * **Connectivity & media:** `nmcli`, `bluetoothctl`, `playerctl`
+  * **Keep awake ("caffeine"):** block automatic sleep and idle screen locking, for some minutes or until allowed again, through the freedesktop `ScreenSaver.Inhibit` and `PowerManagement.Inhibit` calls, the same ones the tray toggle uses. KDE ties an inhibition to the D-Bus connection that asked for it, so the daemon holds one open (`dbus-fast`) for as long as the block lasts; a daemon restart releases it. KDE applies a new inhibition after about 5 seconds.
   * **Power:** lock through `org.freedesktop.ScreenSaver.Lock`, suspend through PowerDevil's `suspendToRam`. Not `loginctl lock-session` or `systemctl suspend`: a systemd user service has no login session, which those need.
 * **FR-4.3 Three safety tiers**, enforced in code and not by the prompt:
   * **Tier 1 `READ_ONLY`:** runs silently (status queries, searches, reading files).
@@ -256,10 +257,13 @@ kortex/
 │   └── web.py                  # SearXNG tool
 ├── indexer/
 │   └── indexer.py              # watchdog (local) + polling (Drive) → Postgres
-├── ui/                         # runs on system PySide6
-│   ├── main.py
+├── ui/                         # runs on the system Python + PySide6, not the venv
+│   ├── main.py                 # window, controller and Meta+A wired together
+│   ├── chat.py                 # ChatController: state, HTTP + streamed replies
+│   ├── protocol.py             # daemon output → chat items (no Qt; tested)
+│   ├── shortcut.py             # global shortcut via kglobalaccel (press and release)
 │   ├── qml/ChatWindow.qml
-│   └── capture.py              # spectacle region capture → chat
+│   └── capture.py              # M2: spectacle region capture → chat
 ├── voice/                      # M5
 ├── db/
 │   ├── init/                   # first-boot SQL: CREATE EXTENSION vector
@@ -357,6 +361,6 @@ Tasks are done one at a time, with approval between them (see `.claude/CLAUDE.md
 
 ## 10. Open Questions
 
-* **Shortcuts:** chat toggle (M1), region search (M2), push-to-talk and wake-word mute (M5). Asked at each milestone.
+* **Shortcuts:** region search (M2), push-to-talk and wake-word mute (M5). Asked at each milestone. (Chat toggle: Meta+A.)
 * **Search scope:** which `~/gdrive` folders to index (M3).
 * **Daily Deep cap:** the default is $1/day; confirm in M4.

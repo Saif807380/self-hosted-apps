@@ -41,7 +41,15 @@ from pydantic_ai import (
 )
 from pydantic_ai.conversation import Conversation
 from pydantic_ai.conversation_store import ConversationRecord
-from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart, ToolCallPart, UserPromptPart
+from pydantic_ai.messages import (
+    ModelMessage,
+    ModelRequest,
+    ModelResponse,
+    TextPart,
+    ToolCallPart,
+    ToolReturnPart,
+    UserPromptPart,
+)
 from pydantic_ai.models import Model
 from pydantic_ai.toolsets import AbstractToolset
 from pydantic_ai.usage import RunUsage
@@ -53,7 +61,7 @@ from .config import Settings
 from .db import Database
 from .fastpath import FastReply, fast_path
 from .safety import Notify, desktop_toolset, notify_send
-from .store import PostgresConversationStore, record_spend, spent_since
+from .store import PostgresConversationStore, record_spend, spent_on_chat, spent_since
 
 log = logging.getLogger(__name__)
 
@@ -139,13 +147,14 @@ def create_app(
         return {"id": str(uuid.uuid7())}
 
     @app.get("/chats/{chat_id}")
-    async def get_chat(chat_id: str, store: Store) -> dict:
+    async def get_chat(chat_id: str, request: Request, store: Store) -> dict:
         record = await store.read_record(chat_id)
         conversation = await store.load(chat_id)
         if record is None or conversation is None:
             raise HTTPException(404, "No such chat.")
         return {
             **summary(record),
+            "cost_usd": str(await spent_on_chat(request.app.state.db.pool, chat_id)),
             "messages": display_messages(conversation.messages),
             "pending": [call_json(call) for call in pending_approvals(conversation)],
         }
@@ -248,6 +257,7 @@ def create_app(
                         case FunctionToolResultEvent() as done_tool:
                             yield sse_event("tool_result", {
                                 "tool_call_id": done_tool.tool_call_id, "tool_name": done_tool.part.tool_name,
+                                "denied": done_tool.part.content == DENIED,
                             })
                         case AgentRunResultEvent(result=final):
                             result = final
@@ -321,7 +331,13 @@ def summary(record: ConversationRecord) -> dict:
 
 
 def display_messages(messages: Sequence[ModelMessage]) -> list[dict]:
-    """The conversation as the chat window shows it: user text, assistant text, and tool calls."""
+    """The conversation as the chat window shows it: user text, assistant text, and tool calls,
+    each marked if the user denied it."""
+    denied = {
+        part.tool_call_id
+        for message in messages if isinstance(message, ModelRequest)
+        for part in message.parts if isinstance(part, ToolReturnPart) and part.content == DENIED
+    }
     shown: list[dict] = []
     for message in messages:
         if isinstance(message, ModelRequest):
@@ -331,7 +347,7 @@ def display_messages(messages: Sequence[ModelMessage]) -> list[dict]:
                 if isinstance(part, TextPart) and part.content:
                     shown.append({"role": "assistant", "text": part.content})
                 elif isinstance(part, ToolCallPart):
-                    shown.append({"role": "tool", **call_json(part)})
+                    shown.append({"role": "tool", **call_json(part), "denied": part.tool_call_id in denied})
     return shown
 
 
