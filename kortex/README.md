@@ -162,6 +162,9 @@ By hand (stop `kortex-ui` first):
 **Meta+A** shows and hides it; Escape hides it, and so does clicking anywhere
 else. **Meta+Shift+A** is circle-to-search: select a screen region and the
 window opens with it attached; ask about it, or press Enter for "What is this?".
+A tray icon shows whether the daemon is up (a warning icon when it isn't), the
+mode and today's spend; click it to open the chat, or use its menu to switch
+mode or quit the window.
 
 It runs on the **system** Python and its `pyside6` package, not the uv
 venv: pip's PySide6 bundles its own Qt, which can't load KDE's layer-shell and

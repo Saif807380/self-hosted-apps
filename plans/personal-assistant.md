@@ -348,6 +348,7 @@ kortex/
 * **`kortex.service`** (the daemon) and **`kortex-ui.service`** (the chat window) are systemd user services, `WantedBy` and `PartOf` `graphical-session.target`: they start at Plasma login and stop at logout. The daemon's desktop tools need the session's D-Bus and Wayland display, which Plasma imports into the user manager; checked in the running daemon's environment.
 * The daemon runs from the venv (`.venv/bin/uvicorn`), with `.env.kortex` and `.env.postgres` as `EnvironmentFile`s, after `kortex-postgres` and `searxng`. `Restart=on-failure` (checked: killed with SIGKILL, back within 5 s).
 * **`NoNewPrivileges=yes`** on the daemon: nothing it runs can gain privileges, whatever `policy.toml` says. Apps it opens with `kstart` run in their own units, so they're unaffected.
+* **Tray icon** (`ui/tray.py`, in the chat window's process): a speech-bubble icon, or a warning icon while the daemon is down. Its tooltip and menu show the mode and today's spend (from `/health`, refreshed every minute and when the menu opens). Clicking opens or closes the chat; the menu also starts circle-to-search, switches mode, and quits the window (a clean exit, so systemd leaves it stopped until the next login).
 * `scripts/install.sh` installs the Quadlets and both services (with the checkout's path filled in), runs `uv sync --frozen`, applies Spectacle's accept-on-release setting, and enables the services. It's safe to rerun.
 
 ---

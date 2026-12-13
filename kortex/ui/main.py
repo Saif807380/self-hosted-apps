@@ -1,6 +1,7 @@
 """The Kortex chat window. Meta+A shows and hides it; Meta+Shift+A captures a screen
 region and opens the window with it attached (circle-to-search). Both can be
-rebound in System Settings → Shortcuts → Kortex.
+rebound in System Settings → Shortcuts → Kortex. A tray icon shows whether the
+daemon is up, the mode and today's spend.
 
 Runs on the system Python and its PySide6 package, not the uv venv: pip's
 PySide6 bundles its own Qt, which can't load KDE's QML modules (layer-shell,
@@ -14,12 +15,13 @@ import sys
 from pathlib import Path
 
 from PySide6.QtCore import QMetaObject, QTimer
-from PySide6.QtGui import QGuiApplication
 from PySide6.QtQml import QQmlApplicationEngine
+from PySide6.QtWidgets import QApplication
 
 from capture import RegionCapture
 from chat import ChatController
 from shortcut import META, SHIFT, GlobalShortcut
+from tray import Tray
 
 QML = Path(__file__).resolve().parent / "qml" / "ChatWindow.qml"
 KEY_A = 0x41
@@ -28,7 +30,7 @@ HIDE_BEFORE_CAPTURE_MS = 200
 
 
 def main() -> int:
-    app = QGuiApplication(sys.argv)
+    app = QApplication(sys.argv)  # widgets, for the tray menu; QML runs the same
     app.setApplicationName("Kortex")
     app.setQuitOnLastWindowClosed(False)  # hiding the window must not quit
 
@@ -41,7 +43,11 @@ def main() -> int:
     window = engine.rootObjects()[0]
 
     toggle = GlobalShortcut("kortex", "toggle-chat", "Kortex", "Open or close the chat", META | KEY_A)
-    toggle.pressed.connect(lambda: QMetaObject.invokeMethod(window, "toggle"))
+
+    def handle_toggle() -> None:
+        QMetaObject.invokeMethod(window, "toggle")
+
+    toggle.pressed.connect(handle_toggle)
 
     capture = RegionCapture()
     search = GlobalShortcut("kortex", "circle-search", "Kortex", "Ask about a screen region", META | SHIFT | KEY_A)
@@ -56,6 +62,7 @@ def main() -> int:
 
     search.pressed.connect(handle_search)
     capture.captured.connect(handle_captured)
+    tray = Tray(chat, toggle=handle_toggle, search=handle_search)  # noqa: F841 -- kept alive for the app's life
 
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda *_: app.quit())
@@ -63,7 +70,11 @@ def main() -> int:
     tick.timeout.connect(lambda: None)
     tick.start()
 
-    return app.exec()  # Qt's event loop, not a process exec
+    exit_code = app.exec()  # Qt's event loop, not a process exec
+    # Tear the QML down before the controller it binds to, or its bindings run once
+    # more against a deleted controller and log TypeErrors on every stop.
+    del engine
+    return exit_code
 
 
 if __name__ == "__main__":
