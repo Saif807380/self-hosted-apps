@@ -8,8 +8,9 @@ models run locally.
 The plan, decisions and milestones are in
 [`plans/personal-assistant.md`](../plans/personal-assistant.md).
 
-**Status: M1 in progress.** The daemon works (chats, streaming replies, desktop
-tools, approvals, spend log) and so does the chat window (**Meta+A**). Neither
+**Status: M1 done (2026-12-13).** The daemon works (chats, streaming replies,
+desktop tools, policy-governed commands and recipes, approvals, spend log) and
+so does the chat window (**Meta+A**). Next: M2, circle-to-search. Neither
 is a systemd service until M4; start them by hand as below. SearXNG and Postgres run as services already.
 
 > This directory used to be `cortex` — Ollama + Open WebUI + SearXNG. The local

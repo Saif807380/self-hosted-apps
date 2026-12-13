@@ -82,7 +82,7 @@ Build **Kortex**, a local-first `systemd --user` daemon that connects Claude mod
 
 ### FR-4: Deterministic OS & KDE Plasma 6 Control
 
-* **FR-4.1 App launch:** Index `.desktop` entries in `/usr/share/applications`, Flatpak's exports and `~/.local/share/applications` (hidden and `NoDisplay` entries skipped). Launch with `kstart --application <app_id>`: KDE's launcher puts each app in its own systemd unit, so it outlives the daemon (confirmed in task 4).
+* **FR-4.1 App launch:** Index `.desktop` entries in `/usr/share/applications`, Flatpak's exports and `~/.local/share/applications` (hidden and `NoDisplay` entries skipped). Launch with `kstart --application <app_id>`: KDE's launcher puts each app in its own systemd unit (`app-<app_id>@<id>.service`), so it outlives the daemon (confirmed 2026-12-13: KCalc opened by the daemon kept running after the daemon stopped).
 * **FR-4.2 Typed system tools** for the common actions (anything else goes through the command layer, FR-7; never a shell):
   * **Audio:** `wpctl` (set or step volume, toggle mute, switch output)
   * **Display:** `org.kde.ScreenBrightness` over D-Bus (each display has its own scale; the LG monitor's is 0–10,000 via DDC), Night Color through the `Toggle Night Color` shortcut (it inhibits rather than disables, so state is `enabled and not inhibited`), `plasma-apply-colorscheme` (BreezeDark / BreezeLight)
