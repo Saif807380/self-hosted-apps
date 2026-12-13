@@ -17,7 +17,7 @@ import json
 import logging
 import mimetypes
 import uuid
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import asdict, replace
 from datetime import datetime
@@ -57,6 +57,7 @@ from pydantic_ai.usage import RunUsage
 
 from .agent import DEFAULT_MODE, MODES, USAGE_LIMITS, Deps, anthropic_model, build_agent, cost_usd, model_settings
 from tools.commands import Execute, command_toolset
+from tools.documents import Library, documents_toolset
 from tools.files import Catalogue, files_toolset
 from tools.kde_os import Desktop
 from tools.recipes import RECIPES_DIR, recipe_toolset
@@ -100,13 +101,13 @@ def create_app(
     policy: Policy | None = None,
     execute: Execute | None = None,
     recipes_dir: Path | None = None,
-    catalogue: Catalogue | None = None,
+    workers: Sequence[Callable[[Database], Awaitable[None]]] = (),
 ) -> FastAPI:
     """`models` maps a mode to the model to run; tests pass a scripted one. With a `desktop`, the
     agent gets the desktop tools and common commands skip the model (fastpath.py). With a
     `policy`, it gets run_command (FR-7), which runs commands through `execute`. With a
-    `recipes_dir`, it gets find_recipe and save_recipe. With a `catalogue`, the file catalogue
-    is kept fresh in the background for find_files."""
+    `recipes_dir`, it gets find_recipe and save_recipe. `workers` run in the background for
+    the daemon's lifetime, each given the database (the file catalogue, document text)."""
     if desktop is not None:
         toolsets = [*toolsets, desktop_toolset(desktop, notify)]
     if policy is not None:
@@ -135,12 +136,12 @@ def create_app(
         app.state.settings = resolved
         app.state.db = db
         app.state.store = PostgresConversationStore(db.pool)
-        refreshing = asyncio.create_task(catalogue.keep_fresh(db)) if catalogue else None
+        running = [asyncio.create_task(work(db)) for work in workers]
         try:
             yield
         finally:
-            if refreshing:
-                refreshing.cancel()
+            for task in running:
+                task.cancel()
             await db.close()
 
     app = FastAPI(title="kortex", lifespan=lifespan)
@@ -431,6 +432,6 @@ app = create_app(
     desktop=Desktop(),
     policy=Policy.load(),
     recipes_dir=RECIPES_DIR,
-    toolsets=[web_toolset(), files_toolset()],
-    catalogue=Catalogue(),
+    toolsets=[web_toolset(), files_toolset(), documents_toolset()],
+    workers=[Catalogue().keep_fresh, Library().keep_extracted],
 )

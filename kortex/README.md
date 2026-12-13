@@ -108,6 +108,15 @@ rescanned every 2 minutes, and Drive is listed every 10 minutes with
 `rclone lsjson`, which downloads nothing. The folders are `LOCAL_ROOTS` in
 `tools/files.py`.
 
+`search_documents` and `read_document` search and read inside documents only
+(PDF, Office, OpenDocument, Markdown, text). A background worker extracts each
+new or changed document once into Postgres; Drive documents are downloaded with
+`rclone cat`. To see what couldn't be read and why:
+
+```bash
+psql -h 127.0.0.1 -p 5433 -U kortex kortex -c "SELECT problem, count(*) FROM documents WHERE problem IS NOT NULL GROUP BY 1"
+```
+
 ### Commands, policy and recipes
 
 Anything the typed tools don't cover goes through `run_command` (PRD FR-7): one

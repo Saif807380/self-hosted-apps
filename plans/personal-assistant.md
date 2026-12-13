@@ -83,9 +83,19 @@ Find files by name and metadata first; search inside them only when that can't a
   * A root's rows are replaced in one transaction, so a search never sees a half-written catalogue.
 * **FR-3.3 `find_files`:** typo-tolerant name matching (`pg_trgm` word similarity; every word must match the path, file-name matches rank above folder names) with filters for kind, extension, folder, modified date and size. Up to 20 results with path, kind, size and local modified time, plus how many more matched.
 * **FR-3.4 Kinds:** document (PDF, Word, Excel, PowerPoint, OpenDocument, Markdown, text, RTF, CSV/TSV), ebook (found by name only, by choice), image, video, audio, archive, code, other.
-* **FR-3.5 Content search (task 2, next):** text extracted in the background from document kinds only (never images, video, audio, archives, code, keys or e-books), once per changed file, into Postgres full-text search. `search_documents` returns the 5 best passages; `read_document` reads about 3K tokens of one document at a time. The instructions have the model use them only when `find_files` can't answer. Search by meaning (embeddings) is deferred: at this size keyword search and the model's own rephrasing should do, and pgvector is ready if it doesn't.
+* **FR-3.5 Content search** (`tools/documents.py`, tables `documents` and `passages`): text from document kinds only (never images, video, audio, archives, code, keys or e-books).
+  * A background worker extracts each new or changed document once (by modified time), local files first and smallest first, and stores it as passages of about 1,500 characters with a Postgres full-text index (`to_tsvector('english')`). Documents removed from the catalogue lose their text.
+  * Readers: pypdfium2 for PDF, openpyxl for Excel, and the standard library for Word, PowerPoint and OpenDocument (zip archives of XML) and plain text. About 12 MB in all; markitdown was measured at 286 MB (onnxruntime, pandas, numpy) and dropped. Old binary Office formats (`.doc`, `.xls`, `.ppt`) aren't read.
+  * Drive files are downloaded with `rclone cat`, not read through the mount: the mount shows Google Docs as empty files (their size is unknown until exported), and this keeps extraction out of the mount's cache. Google Docs arrive exported as Office files.
+  * Files with no text record why, and aren't retried until they change: a scan (no OCR), password-protected, damaged (all zero bytes), or over 50 MB.
+  * `search_documents(query, folder?)` returns the 5 best passages (`websearch_to_tsquery`: quotes for phrases, `-word` to exclude) with short highlighted snippets. `read_document(path, start)` reads about 3K tokens from a passage on, and says where to continue; it opens only documents in the catalogue. The instructions have the model try `find_files` first and read from the passage a search found.
+  * Search by meaning (embeddings) is deferred: keyword search and the model's own rephrasing were enough in the checks below, and pgvector is ready if they stop being enough.
 * **FR-3.6 No Drive MCP in v1:** reading goes through the rclone mount. Writing to Drive is Tier 3.
-* **Measured (2026-12-13, Quick):** "where's my vietnam visa?" found the e-visa PDF in Drive in 1.9 s for $0.0008; "which tv episodes did I download most recently?" filtered videos in downloads for $0.0005.
+* **Measured (2026-12-13, Quick):**
+  * "where's my vietnam visa?" found the e-visa PDF in Drive in 1.9 s for $0.0008; "which tv episodes did I download most recently?" filtered videos in downloads for $0.0005.
+  * Extraction: 629 documents in about 2 minutes; 579 have text (6,016 passages). No text: 22 scans or empty, 20 damaged, 7 password-protected (payslips, Form 16s), 1 over 50 MB.
+  * "Summarise my Sri Lanka itinerary" (a Drive Google Doc): `find_files` then one `read_document`, 5.2 s, $0.0014. "What is the hk-par PDF in my Documents folder about?": 3.2 s, $0.0005. "Which of my documents mentions the notice period for my flat lease?": one `search_documents`, 2.5 s, $0.0004, and it noticed that the three lease documents disagree.
+* **Found in Drive:** 20 files under `Docs/` (certificates, MLH forms, a résumé, VJTI marksheets) hold only zero bytes in Drive itself, with modified dates from 2016 to 2025. They're damaged at the source; restoring them needs the originals.
 
 ### FR-4: Deterministic OS & KDE Plasma 6 Control
 
@@ -208,7 +218,7 @@ Typed tools (FR-4.2) can't cover every setting of every app, and adding one per 
 | **Daemon API** | FastAPI + SSE on `127.0.0.1:8765` | CPU | |
 | **Chat UI** | **System** PySide6 (`pyside6` 6.12 from the repos) + QML, `org.kde.layershell` (layer-shell-qt 6.8), Kirigami | CPU | §5.5 |
 | **Database** | `kortex-postgres` Quadlet: `pgvector/pgvector` Postgres 18 (pinned tag) | CPU | §5.6 |
-| **Text extraction** | `markitdown` | CPU | Replaces pymupdf |
+| **Text extraction** | pypdfium2 (PDF), openpyxl (Excel), standard library (Word, PowerPoint, OpenDocument) | CPU | markitdown measured at 286 MB and dropped (FR-3.5) |
 | **Embeddings** | Deferred (FR-3.5); `fastembed` + pgvector if keyword search proves too weak | CPU | |
 | **Web search** | SearXNG (existing) + `fetch_page` (trafilatura), every mode | Local | FR-6 |
 | **Screen capture** | Spectacle region mode | CPU | |
