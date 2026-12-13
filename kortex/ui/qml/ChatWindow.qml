@@ -42,8 +42,14 @@ ApplicationWindow {
         show()
         requestActivate()
         chat.checkDaemon()
-        input.forceActiveFocus()
+        if (pendingCard)
+            pendingCard.takeFocus()
+        else
+            input.forceActiveFocus()
     }
+
+    // The approval card waiting for a decision, if any: it gets the keyboard.
+    property var pendingCard: null
 
     onActiveChanged: if (!active && visible) hide()
 
@@ -282,6 +288,21 @@ ApplicationWindow {
                             required property bool can_always
                             required property string status
                             width: messages.width
+
+                            function takeFocus() { choices.forceActiveFocus() }
+
+                            Component.onCompleted: if (status === "pending") {
+                                win.pendingCard = card
+                                Qt.callLater(takeFocus)
+                            }
+                            onStatusChanged: if (status !== "pending" && win.pendingCard === card) {
+                                win.pendingCard = null
+                                input.forceActiveFocus()
+                            }
+                            Component.onDestruction: if (win.pendingCard === card) win.pendingCard = null
+
+                            TapHandler { onTapped: if (card.status === "pending") card.takeFocus() }
+
                             ColumnLayout {
                                 anchors.fill: parent
                                 spacing: 6
@@ -296,25 +317,53 @@ ApplicationWindow {
                                     font.pointSize: win.smallSize
                                     wrapMode: Text.WrapAnywhere
                                 }
+                                // Left/Right picks a button, Enter presses it. Enter is ignored for
+                                // the first half-second with focus, so a keystroke meant for the
+                                // message box can't approve a card that just appeared.
                                 RowLayout {
+                                    id: choices
                                     visible: card.status === "pending"
-                                    Button {
-                                        text: card.can_always ? "Allow once" : "Approve"
-                                        highlighted: true
-                                        enabled: !chat.busy
-                                        onClicked: chat.decide("once")
+                                    property var options: card.can_always
+                                        ? [["Allow once", "once"], ["Always allow", "always"], ["Deny", "deny"]]
+                                        : [["Approve", "once"], ["Deny", "deny"]]
+                                    property int current: 0
+                                    property bool armed: false
+
+                                    function choose(index) {
+                                        if (!chat.busy)
+                                            chat.decide(options[index][1])
                                     }
-                                    Button {
-                                        visible: card.can_always
-                                        text: "Always allow"
-                                        enabled: !chat.busy
-                                        onClicked: chat.decide("always")
+
+                                    Keys.onLeftPressed: current = Math.max(0, current - 1)
+                                    Keys.onRightPressed: current = Math.min(options.length - 1, current + 1)
+                                    Keys.onReturnPressed: if (armed) choose(current)
+                                    Keys.onEnterPressed: if (armed) choose(current)
+                                    onActiveFocusChanged: {
+                                        armed = false
+                                        if (activeFocus)
+                                            arming.restart()
                                     }
-                                    Button {
-                                        text: "Deny"
-                                        enabled: !chat.busy
-                                        onClicked: chat.decide("deny")
+
+                                    Timer { id: arming; interval: 500; onTriggered: choices.armed = true }
+
+                                    Repeater {
+                                        model: choices.options
+                                        Button {
+                                            required property var modelData
+                                            required property int index
+                                            text: modelData[0]
+                                            highlighted: index === choices.current
+                                            focusPolicy: Qt.NoFocus // the keys go to the row
+                                            enabled: !chat.busy
+                                            onClicked: choices.choose(index)
+                                        }
                                     }
+                                }
+                                Label {
+                                    visible: choices.visible && choices.activeFocus
+                                    text: "← → to choose, Enter to confirm"
+                                    font.pointSize: win.smallSize
+                                    opacity: 0.65
                                 }
                                 Label {
                                     visible: card.status !== "pending"
