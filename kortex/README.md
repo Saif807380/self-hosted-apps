@@ -8,8 +8,9 @@ models run locally.
 The plan, decisions and milestones are in
 [`plans/personal-assistant.md`](../plans/personal-assistant.md).
 
-**Status: M0 (foundation).** The assistant itself isn't built yet. What runs
-today are the two services it depends on.
+**Status: M1 in progress.** The daemon's API works (chats, streaming replies,
+approvals, spend log); it has no desktop tools or chat window yet, and isn't a
+systemd service until M4. SearXNG and Postgres run as services already.
 
 > This directory used to be `cortex` — Ollama + Open WebUI + SearXNG. The local
 > models and Open WebUI were removed on 2026-12-13; SearXNG stayed, because
@@ -70,6 +71,37 @@ completely, including the password from `.env.postgres` being applied again.
 
 ---
 
+## The daemon
+
+```bash
+cd kortex
+uv run --env-file .env.kortex --env-file .env.postgres \
+  uvicorn daemon.app:app --host 127.0.0.1 --port 8765
+```
+
+`kortex/.env.kortex` holds `ANTHROPIC_API_KEY` (the same key as Trove's, mode
+600, gitignored). The API is described at the top of `daemon/app.py` and in the
+PRD §6. Migrations in `db/migrations/` apply at startup, or on first use if
+Postgres was down then.
+
+Quick check:
+
+```bash
+curl -s 127.0.0.1:8765/health
+```
+
+### Tests
+
+```bash
+cd kortex
+uv run --env-file .env.postgres pytest
+```
+
+They run against a throwaway `kortex_test` database on kortex-postgres, with a
+scripted model in place of Claude, so they cost nothing.
+
+---
+
 ## Troubleshooting
 
 ### SearXNG returns nothing to a client
@@ -104,9 +136,13 @@ kortex/
 ├── searxng/settings.yml            template, @SEARXNG_SECRET@ placeholder
 ├── db/
 │   ├── init/                       first-boot SQL (extensions)
-│   └── migrations/                 schema, applied by the daemon (M1+)
+│   └── migrations/                 schema, applied by the daemon at startup
+├── daemon/                         the API (FastAPI + Pydantic AI)
+├── tests/                          pytest, against a throwaway kortex_test database
+├── pyproject.toml, uv.lock
 ├── scripts/install.sh              installs units, renders settings, sets +C
 ├── .env.example                    documents every .env.* file
 ├── .env.searxng                    gitignored, mode 600
-└── .env.postgres                   gitignored, mode 600
+├── .env.postgres                   gitignored, mode 600
+└── .env.kortex                     ANTHROPIC_API_KEY; gitignored, mode 600
 ```

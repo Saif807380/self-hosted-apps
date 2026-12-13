@@ -1,0 +1,340 @@
+"""The Kortex daemon's HTTP API, served on 127.0.0.1:8765.
+
+A turn streams back as server-sent events:
+  token             {"text", "new_part"}   reply text as it arrives
+  tool_call         {"tool_call_id", "tool_name", "args"}
+  tool_result       {"tool_call_id", "tool_name"}
+  approval_required {"approvals": [{"tool_call_id", "tool_name", "args"}]}
+  done              {"usage", "cost_usd"}
+  error             {"message"}
+
+Run:  uv run --env-file .env.kortex --env-file .env.postgres \
+        uvicorn daemon.app:app --host 127.0.0.1 --port 8765
+"""
+
+import json
+import logging
+import mimetypes
+import uuid
+from collections.abc import AsyncIterator, Callable, Sequence
+from contextlib import asynccontextmanager
+from dataclasses import asdict, replace
+from datetime import datetime
+from pathlib import Path
+from typing import Annotated, Literal
+
+from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.responses import StreamingResponse
+from pydantic import BaseModel
+from pydantic_ai import (
+    AgentRunResultEvent,
+    BinaryContent,
+    DeferredToolRequests,
+    DeferredToolResults,
+    FunctionToolCallEvent,
+    FunctionToolResultEvent,
+    PartDeltaEvent,
+    PartStartEvent,
+    TextPartDelta,
+    ToolDenied,
+    UsageLimitExceeded,
+)
+from pydantic_ai.conversation import Conversation
+from pydantic_ai.conversation_store import ConversationRecord
+from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart, ToolCallPart, UserPromptPart
+from pydantic_ai.models import Model
+from pydantic_ai.toolsets import AbstractToolset
+from pydantic_ai.usage import RunUsage
+
+from .agent import DEFAULT_MODE, MODES, USAGE_LIMITS, anthropic_model, build_agent, cost_usd, model_settings
+from .config import Settings
+from .db import Database
+from .store import PostgresConversationStore, record_spend, spent_since
+
+log = logging.getLogger(__name__)
+
+ModeName = Literal["quick", "normal", "deep"]
+IMAGE_TYPES = {"image/png", "image/jpeg", "image/webp", "image/gif"}
+MAX_IMAGE_BYTES = 5 * 1024 * 1024
+TITLE_LENGTH = 60
+DENIED = "The user denied this action."
+
+
+class QueryBody(BaseModel):
+    text: str
+    mode: ModeName = DEFAULT_MODE
+    image_path: str | None = None
+
+
+class ApproveBody(BaseModel):
+    decisions: dict[str, bool]
+
+
+def create_app(
+    settings: Settings | None = None,
+    *,
+    models: Callable[[str], Model] = anthropic_model,
+    toolsets: Sequence[AbstractToolset] = (),
+) -> FastAPI:
+    """`models` maps a mode to the model to run; tests pass a scripted one."""
+    agent = build_agent(toolsets)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        resolved = settings or Settings.from_env()
+        db = Database(resolved.database_url, resolved.migrations_dir)
+        await db.open()
+        try:
+            await db.ready()
+        except Exception:
+            log.warning("database unavailable at startup; migrations will run on first use", exc_info=True)
+        app.state.settings = resolved
+        app.state.db = db
+        app.state.store = PostgresConversationStore(db.pool)
+        try:
+            yield
+        finally:
+            await db.close()
+
+    app = FastAPI(title="kortex", lifespan=lifespan)
+
+    async def ready_store(request: Request) -> PostgresConversationStore:
+        try:
+            await request.app.state.db.ready()
+        except Exception as exc:
+            log.warning("database unavailable", exc_info=True)
+            raise HTTPException(503, "The database is unavailable.") from exc
+        return request.app.state.store
+
+    Store = Annotated[PostgresConversationStore, Depends(ready_store)]
+
+    @app.get("/health")
+    async def health(request: Request) -> dict:
+        db: Database = request.app.state.db
+        up = await db.is_up()
+        spent = await spent_since(db.pool, local_midnight()) if up else None
+        return {
+            "database": "up" if up else "down",
+            "spent_today_usd": None if spent is None else str(spent),
+            "modes": {name: asdict(mode) for name, mode in MODES.items()},
+        }
+
+    @app.get("/chats")
+    async def list_chats(store: Store) -> list[dict]:
+        return [summary(record) for record in await store.list_conversations(limit=50)]
+
+    @app.post("/chats", status_code=201)
+    async def new_chat() -> dict:
+        # Nothing is stored until the first message.
+        return {"id": str(uuid.uuid7())}
+
+    @app.get("/chats/{chat_id}")
+    async def get_chat(chat_id: str, store: Store) -> dict:
+        record = await store.read_record(chat_id)
+        conversation = await store.load(chat_id)
+        if record is None or conversation is None:
+            raise HTTPException(404, "No such chat.")
+        return {
+            **summary(record),
+            "messages": display_messages(conversation.messages),
+            "pending": [call_json(call) for call in pending_approvals(conversation)],
+        }
+
+    @app.delete("/chats/{chat_id}", status_code=204)
+    async def delete_chat(chat_id: str, store: Store) -> None:
+        await store.delete(chat_id)
+
+    @app.post("/chats/{chat_id}/query")
+    async def query(chat_id: str, body: QueryBody, request: Request, store: Store) -> StreamingResponse:
+        conversation = await store.load(chat_id) or Conversation(conversation_id=chat_id)
+        if pending_approvals(conversation):
+            raise HTTPException(409, "Approve or deny the pending action first.")
+        await check_deep_cap(request, body.mode)
+        title = body.text[:TITLE_LENGTH] if not conversation.messages else None
+        return sse(run_turn(store, conversation, body.mode, prompt=build_prompt(body), title=title))
+
+    @app.post("/chats/{chat_id}/approve")
+    async def approve(chat_id: str, body: ApproveBody, request: Request, store: Store) -> StreamingResponse:
+        record = await store.read_record(chat_id)
+        conversation = await store.load(chat_id)
+        if record is None or conversation is None:
+            raise HTTPException(404, "No such chat.")
+        pending = {call.tool_call_id for call in pending_approvals(conversation)}
+        if not pending:
+            raise HTTPException(409, "Nothing is waiting for approval.")
+        if set(body.decisions) != pending:
+            raise HTTPException(400, f"Decide every pending action: {sorted(pending)}")
+        mode = summary(record)["mode"]
+        await check_deep_cap(request, mode)
+        results = DeferredToolResults(
+            approvals={call_id: True if ok else ToolDenied(DENIED) for call_id, ok in body.decisions.items()}
+        )
+        return sse(run_turn(store, conversation, mode, deferred=results))
+
+    async def check_deep_cap(request: Request, mode: str) -> None:
+        if mode != "deep":
+            return
+        cap = request.app.state.settings.deep_daily_cap_usd
+        spent = await spent_since(request.app.state.db.pool, local_midnight(), mode="deep")
+        if spent >= cap:
+            raise HTTPException(
+                429, f"Deep mode's daily cap of ${cap} is used up (${spent} today). Use Quick or Normal."
+            )
+
+    async def run_turn(
+        store: PostgresConversationStore,
+        conversation: Conversation,
+        mode: str,
+        *,
+        prompt: str | list | None = None,
+        deferred: DeferredToolResults | None = None,
+        title: str | None = None,
+    ) -> AsyncIterator[str]:
+        model = models(mode)
+        start = conversation.usage
+        result = None
+        in_text = False
+        try:
+            async with agent.run_stream_events(
+                prompt,
+                conversation=conversation,
+                deferred_tool_results=deferred,
+                model=model,
+                model_settings=model_settings(mode),
+                usage_limits=turn_limits(start),
+            ) as events:
+                async for event in events:
+                    match event:
+                        case PartStartEvent(part=TextPart(content=text)):
+                            yield sse_event("token", {"text": text, "new_part": in_text})
+                            in_text = True
+                        case PartDeltaEvent(delta=TextPartDelta(content_delta=text)) if text:
+                            yield sse_event("token", {"text": text, "new_part": False})
+                        case FunctionToolCallEvent(part=part):
+                            yield sse_event("tool_call", call_json(part))
+                        case FunctionToolResultEvent() as done_tool:
+                            yield sse_event("tool_result", {
+                                "tool_call_id": done_tool.tool_call_id, "tool_name": done_tool.part.tool_name,
+                            })
+                        case AgentRunResultEvent(result=final):
+                            result = final
+        except UsageLimitExceeded:
+            yield sse_event("error", {"message": "Stopped: this turn needed more tool calls than allowed. "
+                                                 "Ask again more narrowly."})
+            return
+        except Exception:
+            log.exception("turn failed")
+            yield sse_event("error", {"message": "The request failed. See the daemon log."})
+            return
+
+        chat_id = conversation.conversation_id
+        usage = result.usage - start
+        cost = cost_usd(model.model_name, usage)
+        try:
+            # Spend first: the money is spent even if saving the conversation then fails.
+            await record_spend(app.state.db.pool, conversation_id=chat_id, mode=mode,
+                               model=model.model_name, usage=usage, cost_usd=cost)
+            await store.save(result)
+            details = {"metadata": {"mode": mode}} | ({"title": title} if title is not None else {})
+            await store.update(chat_id, **details)
+        except Exception:
+            log.exception("saving turn failed")
+            yield sse_event("error", {"message": "The reply couldn't be saved. See the daemon log."})
+            return
+
+        if isinstance(result.output, DeferredToolRequests):
+            yield sse_event("approval_required", {"approvals": [call_json(c) for c in result.output.approvals]})
+        yield sse_event("done", {"usage": usage_json(usage), "cost_usd": str(cost)})
+
+    return app
+
+
+def turn_limits(start: RunUsage):
+    """The limits count on from the conversation's running usage, so offset them to cap this turn alone."""
+    return replace(
+        USAGE_LIMITS,
+        request_limit=start.requests + USAGE_LIMITS.request_limit,
+        tool_calls_limit=start.tool_calls + USAGE_LIMITS.tool_calls_limit,
+    )
+
+
+def build_prompt(body: QueryBody) -> str | list:
+    if body.image_path is None:
+        return body.text
+    path = Path(body.image_path)
+    media_type = mimetypes.guess_type(path.name)[0]
+    if media_type not in IMAGE_TYPES:
+        raise HTTPException(400, f"Not a supported image type: {path.name}")
+    if not path.is_file():
+        raise HTTPException(400, f"No such file: {path}")
+    if path.stat().st_size > MAX_IMAGE_BYTES:
+        raise HTTPException(400, "Image is larger than 5 MB.")
+    return [body.text, BinaryContent(data=path.read_bytes(), media_type=media_type)]
+
+
+def pending_approvals(conversation: Conversation) -> list[ToolCallPart]:
+    requests = conversation.deferred_tool_requests
+    return list(requests.approvals) if requests else []
+
+
+def summary(record: ConversationRecord) -> dict:
+    return {
+        "id": record.conversation_id,
+        "title": record.title,
+        "mode": (record.metadata or {}).get("mode", DEFAULT_MODE),
+        "updated_at": record.updated_at.isoformat(),
+        "awaiting_approval": bool(record.deferred_tool_requests and record.deferred_tool_requests.approvals),
+    }
+
+
+def display_messages(messages: Sequence[ModelMessage]) -> list[dict]:
+    """The conversation as the chat window shows it: user text, assistant text, and tool calls."""
+    shown: list[dict] = []
+    for message in messages:
+        if isinstance(message, ModelRequest):
+            shown += [prompt_json(part) for part in message.parts if isinstance(part, UserPromptPart)]
+        elif isinstance(message, ModelResponse):
+            for part in message.parts:
+                if isinstance(part, TextPart) and part.content:
+                    shown.append({"role": "assistant", "text": part.content})
+                elif isinstance(part, ToolCallPart):
+                    shown.append({"role": "tool", **call_json(part)})
+    return shown
+
+
+def prompt_json(part: UserPromptPart) -> dict:
+    content = [part.content] if isinstance(part.content, str) else list(part.content)
+    return {
+        "role": "user",
+        "text": "\n".join(item for item in content if isinstance(item, str)),
+        "has_image": any(isinstance(item, BinaryContent) and item.is_image for item in content),
+    }
+
+
+def call_json(part: ToolCallPart) -> dict:
+    return {"tool_call_id": part.tool_call_id, "tool_name": part.tool_name, "args": part.args_as_dict()}
+
+
+def usage_json(usage: RunUsage) -> dict:
+    return {
+        "requests": usage.requests,
+        "input_tokens": usage.input_tokens,
+        "output_tokens": usage.output_tokens,
+        "cache_read_tokens": usage.cache_read_tokens,
+        "cache_write_tokens": usage.cache_write_tokens,
+    }
+
+
+def local_midnight() -> datetime:
+    return datetime.now().astimezone().replace(hour=0, minute=0, second=0, microsecond=0)
+
+
+def sse_event(name: str, data: dict) -> str:
+    return f"event: {name}\ndata: {json.dumps(data)}\n\n"
+
+
+def sse(events: AsyncIterator[str]) -> StreamingResponse:
+    return StreamingResponse(events, media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
+
+
+app = create_app()

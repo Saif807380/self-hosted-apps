@@ -166,14 +166,30 @@ Build **Kortex**, a local-first `systemd --user` daemon that connects Claude mod
 
 ### 5.3 Why Pydantic AI (and not Google ADK)
 
-Assessed by reading the installed source of each candidate (google-adk 2.16.1, pydantic-ai-slim 2.81.0, claude-agent-sdk 0.2.193). Each claim needs a live check in M1.
+Assessed by reading the installed source of each candidate (google-adk 2.16.1, pydantic-ai-slim 2.81.0, claude-agent-sdk 0.2.193).
+
+**Confirmed live (M1 spike, 2026-12-13, Pydantic AI 2.81.0):**
+
+| Check | Result |
+| --- | --- |
+| Tool call, Haiku 5.5 at effort `low` | Correct answer in 1.3–1.6 s (two model requests) |
+| Prompt caching (instructions + tools) | About 1,050-token prefix written on the first call and read on every later call, including after an approval and with an image |
+| `requires_approval=True` tool | Run pauses with `DeferredToolRequests`; the tool does not execute until approved; resumes in 0.6 s |
+| Image input (`BinaryContent`) | Haiku read a rendered npm `EACCES` error and gave the right cause and fix in 1.2 s |
+| Streaming | First token after 0.64 s |
+| Sonnet 5.5 at effort `high` | Works with default (adaptive) thinking, 2.3 s |
+
+Gotchas found in the spike:
+* `result.usage` is a property in 2.81 (`.usage()` is deprecated).
+* Set `PYDANTIC_AI_NO_BANNER=1` and **`PYDANTIC_AI_NO_VERSION_CHECK=1`** in the daemon's environment. Otherwise it prints a banner and checks for updates online daily.
+* Sonnet at `high` ignored "two sentences" and wrote four. Effort doesn't control length; the prompt has to.
 
 * **Pydantic AI covers Claude fully:** `anthropic_effort`, `anthropic_task_budget`, prompt caching for tools, instructions and messages (5-minute or 1-hour), `anthropic_context_management` (clearing old tool results), compaction, beta-flag passthrough, and Claude's built-in web search, web fetch and tool search. Tools marked **`requires_approval=True`** pause the run for human approval, which implements Tier 3 directly.
 * **Google ADK was rejected.** Its Claude adapter converts only function tools, so Claude's built-in web search and fetch can't be used. It passes no beta features (context editing, task budgets, refusal fallbacks). It maps `thinking_budget=0` to `disabled` and function-calling mode `ANY` to a forced tool call, and Sonnet 5.5 rejects both with a 400. Its live voice mode works only with Gemini.
 * **Claude Agent SDK was rejected:** a 292 MB package that runs a bundled Claude Code CLI process per session, with coding-oriented built-in tools and session storage in its own files.
 * **LangGraph was rejected:** an extra abstraction layer that lags on new Anthropic parameters.
 * **Managed Agents was rejected:** the agent loop runs in the cloud while every tool has to run on this desktop.
-* **What we build ourselves:** a Postgres-backed conversation store (Pydantic AI ships only an in-memory one), the Quick/Normal/Deep router, and the spend meter.
+* **What we build ourselves:** a Postgres backend for Pydantic AI's `ConversationStore` (it ships only an in-memory one; the interface is five storage methods and handles the log, paused approvals and conflicting saves), the Quick/Normal/Deep router, and the spend meter.
 * **Exit route:** tools are plain Python functions, so moving to the plain Anthropic SDK is cheap if Pydantic AI gets in the way.
 
 ### 5.4 Model & Effort Modes
@@ -196,7 +212,16 @@ Assessed by reading the installed source of each candidate (google-adk 2.16.1, p
   * fullscreen by anchoring all four edges.
   * It has no taskbar or Alt+Tab entry.
 * **Must use the system PySide6.** The pip wheel bundles its own Qt and can't load KDE's QML modules. The UI runs from a venv created with `--system-site-packages`; the daemon can use a normal `uv` venv.
-* **Spike first (M1):** confirm that KWin tells a layer-shell surface when it loses focus, so it can hide (FR-1.3). **Fallback:** a normal window with a KWin window rule (position, keep above, skip taskbar).
+* **Confirmed (M1 spike, 2026-12-13):**
+  * The window docks bottom-right above the panel and gets keyboard focus on show.
+  * KWin reports focus loss when the user clicks another window, and the window hides.
+  * Fullscreen works by switching anchors to all four edges and the layer to `LayerOverlay`.
+  * A signal-driven toggle hides and shows it repeatedly.
+  * The KWin-rule fallback isn't needed.
+* **Layer-shell gotchas:**
+  * `margins` is a `QMargins`, which QML can't easily construct. Use a transparent border inside the window instead.
+  * `console.log` is suppressed on KDE (debug logging is off). Qt also writes to the systemd journal when stderr isn't a terminal. Use `console.warn` or Python logging.
+  * Simulating focus loss through a KWin script doesn't work. KWin still treats the last normal window as active, so testing needs a real click.
 * **Rendering:** QML's built-in Markdown text. No syntax highlighting in code blocks in v1.
 * The UI is a separate process that talks to the daemon over HTTP and SSE.
 
@@ -217,10 +242,13 @@ kortex/
 ├── pyproject.toml              # uv; daemon dependencies
 ├── .env.example                # documents every .env.* file
 ├── daemon/
-│   ├── app.py                  # FastAPI: /chat, /query, /approve, /health
-│   ├── agent.py                # Pydantic AI agent, mode router, fast path
-│   ├── store.py                # Postgres conversation store + spend log
+│   ├── app.py                  # FastAPI: /chats, /chats/{id}/query and /approve, /health
+│   ├── agent.py                # Pydantic AI agent, modes, prices, fast path
+│   ├── config.py               # settings from the environment
+│   ├── db.py                   # connection pool, migrations
+│   ├── store.py                # Postgres ConversationStore + spend log
 │   └── safety.py               # tier definitions, notify-send
+├── tests/                      # pytest; a throwaway kortex_test database
 ├── tools/
 │   ├── kde_os.py               # typed KDE / PipeWire / NM / power / app launch
 │   ├── files.py                # fd, rg, read_file_chunk, index search (RRF)
@@ -255,10 +283,13 @@ The daemon binds to `127.0.0.1:8765`.
 
 | Endpoint | Method | Purpose |
 | --- | --- | --- |
-| `/chat` | `GET` / `POST` / `DELETE` | List chats, start a new chat, delete a chat |
-| `/query` | `POST` | `chat_id`, `text`, optional `image_path`, `mode` (`quick`/`normal`/`deep`). Streams SSE events: tokens, tool activity, approval requests, usage and cost. |
-| `/approve` | `POST` | `chat_id`, `tool_call_id`, `approved` (bool). Resumes a paused Tier 3 run. |
-| `/health` | `GET` | Postgres status, index stats, Drive mount status, today's spend |
+| `/chats` | `GET` | The 50 most recent chats: id, title, mode, `awaiting_approval` |
+| `/chats` | `POST` | A new chat id. Nothing is stored until its first message. |
+| `/chats/{id}` | `GET` | One chat: its messages as the window shows them, plus any pending approvals |
+| `/chats/{id}` | `DELETE` | Delete a chat and its messages (its spend rows stay) |
+| `/chats/{id}/query` | `POST` | `text`, `mode` (`quick`/`normal`/`deep`), optional `image_path`. Streams SSE: `token`, `tool_call`, `tool_result`, `approval_required`, `done` (usage and cost), `error`. `409` while an approval is pending; `429` when Deep's daily cap is used up; `503` if Postgres is down. |
+| `/chats/{id}/approve` | `POST` | `decisions`: `{tool_call_id: bool}` for every pending call. Resumes the paused run and streams like `/query`. |
+| `/health` | `GET` | Postgres up or down, today's spend, the modes (index and Drive stats come in M3) |
 | `/voice/*` | `POST` | (M5) toggle recording, mute wake word |
 
 ---
