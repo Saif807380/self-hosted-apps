@@ -4,8 +4,9 @@
 use_default_settings: true
 
 server:
-  # Read from the SEARXNG_SECRET environment variable, which the Quadlet loads
-  # from cortex/.env. SearXNG refuses to start on the shipped default value.
+  # Substituted from kortex/.env.searxng by kortex/scripts/install.sh, which
+  # renders this template into ~/.local/share/kortex/searxng/. SearXNG refuses
+  # to start on the shipped default value.
   secret_key: "@SEARXNG_SECRET@"
 
   # The limiter is bot protection for public instances. This one is bound to

@@ -48,7 +48,7 @@ test -S "/run/user/$(id -u)/podman/podman.sock" \
 # chattr +C (nodatacow) must be set on an EMPTY directory -- btrfs cannot
 # apply it to a directory that already holds files, and children inherit it.
 # SQLite's random rewrites on a copy-on-write filesystem fragment badly
-# otherwise. Same treatment cortex gives Open WebUI's database.
+# otherwise. Same treatment kortex gives its Postgres data.
 for d in "$DATA_DIR/hub" "$DATA_DIR/agent"; do
   if [[ ! -d "$d" ]]; then
     mkdir -p "$d"

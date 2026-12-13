@@ -1,0 +1,62 @@
+# Postgres with pgvector -- Kortex's own database: conversations, the spend
+# log and the file index. Deliberately separate from Trove's Postgres
+# (infra_postgres_1 on 5432) so neither app's restarts, upgrades or backups
+# touch the other.
+#
+# Install with kortex/scripts/install.sh, which also creates the data
+# directory with copy-on-write off before the first start.
+
+[Unit]
+Description=Postgres + pgvector (kortex)
+
+# User units cannot order against the system manager's network-online.target.
+# See the note in searxng.container.
+After=podman-user-wait-network-online.service
+Wants=podman-user-wait-network-online.service
+
+[Container]
+# Pinned: pgvector 1.0.0 on Postgres 18. The pg18 images keep data under
+# /var/lib/postgresql/18/docker, so the volume mounts the parent directory,
+# not /var/lib/postgresql/data as pre-18 guides say.
+Image=docker.io/pgvector/pgvector:1.0.0-pg18-trixie
+ContainerName=kortex-postgres
+
+# Host networking, like everything else on this box. That makes the bind
+# address this container's job: Postgres's image default is to listen on every
+# interface, which with Network=host means the LAN and the tailnet.
+# listen_addresses pins it to loopback. 5433 because Trove's Postgres already
+# holds 5432. Verify after any image bump: `ss -ltnp | grep 5433` must show
+# 127.0.0.1 only.
+Network=host
+Exec=postgres -c listen_addresses=127.0.0.1 -c port=5433 -c shared_buffers=64MB -c max_connections=20
+
+# PGPORT as well as -c port: the entrypoint's first-boot temporary server and
+# its init-script psql read PGPORT, not the server flags.
+Environment=PGPORT=5433
+
+# POSTGRES_USER, POSTGRES_PASSWORD, POSTGRES_DB. Read once, on first boot.
+EnvironmentFile=%h/Projects/self-hosted-apps/kortex/.env.postgres
+
+Volume=%h/.local/share/kortex/postgres:/var/lib/postgresql:Z
+# Runs only when the data directory is empty (first boot). Schema changes after
+# that belong in kortex/db/migrations.
+Volume=%h/Projects/self-hosted-apps/kortex/db/init:/docker-entrypoint-initdb.d:ro,Z
+
+# The unit reports started only once Postgres accepts connections, so the
+# daemon can order after it.
+HealthCmd=pg_isready -h 127.0.0.1 -p 5433
+HealthInterval=30s
+HealthStartPeriod=60s
+Notify=healthy
+
+[Service]
+Restart=always
+# First boot runs initdb.
+TimeoutStartSec=300
+
+# Started on boot: the Kortex daemon depends on it. To turn that off, comment
+# out [Install] and re-run kortex/scripts/install.sh -- `systemctl --user
+# disable` cannot disable a generated Quadlet unit.
+
+[Install]
+WantedBy=default.target

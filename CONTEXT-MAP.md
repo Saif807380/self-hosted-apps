@@ -8,4 +8,4 @@ Each app in this repo is its own context with its own language.
 
 ## Relationships
 
-- **Trove → cortex**: Trove's worker searches cortex's SearXNG (`127.0.0.1:8888`) for game reviews when making device verdicts, which is why SearXNG starts on boot. Trove works without it; verdicts made while it's down are redone later.
+- **Trove → kortex**: Trove's worker searches kortex's SearXNG (`127.0.0.1:8888`) for game reviews when making device verdicts, which is why SearXNG starts on boot. Trove works without it; verdicts made while it's down are redone later.

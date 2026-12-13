@@ -1,7 +1,7 @@
 # beszel
 
 Monitoring dashboard for everything on this laptop — streamcloud, trove,
-cortex, and the machine itself. Historical CPU, memory, disk, network,
+kortex, and the machine itself. Historical CPU, memory, disk, network,
 temperatures, GPU, per-container stats and per-service stats.
 
 **Open it at <https://cachyos.tail4f0f0b.ts.net:8444>** from any device on the
@@ -64,7 +64,7 @@ generated at install, and break-glass only.
 is no way to label a container as belonging to streamcloud. This was a real
 fork in the design and it was decided deliberately:
 
-The alternative was three agents — `streamcloud`, `trove`, `cortex` — each
+The alternative was three agents — `streamcloud`, `trove`, `kortex` — each
 scoped with `EXCLUDE_CONTAINERS`. That produces three rows with those names,
 which is what you actually asked for. It was rejected because **all three
 would report the same host**: identical CPU, memory, disk and network on every
@@ -79,7 +79,7 @@ Containers and Services tabs. The names already carry their app:
 |---|---|
 | `compose_` | streamcloud's containers — gluetun, qbittorrent, flaresolverr |
 | `infra_` | trove — postgres, redis, backend, ui |
-| `open-webui` / `searxng` | cortex |
+| `kortex-` | kortex — searxng, postgres |
 | `jellyfin`, `sonarr`, `radarr`, `prowlarr`, `bazarr` | streamcloud's services (Services tab) |
 
 If you later decide the duplicated host rows are worth it, the three-agent
@@ -97,26 +97,23 @@ setup: all 7 running containers plus `beszel-hub` itself.
 Without that list the agent collects all ~160 system units. Currently:
 
     jellyfin  sonarr  radarr  prowlarr  bazarr
-    ollama  tailscaled  systemd-resolved  proton.VPN
+    tailscaled  systemd-resolved  proton.VPN
     trove-tailscale-cert.timer
 
 `navidrome` is still listed in `SERVICE_PATTERNS` in the agent unit but the service
 no longer exists (streamcloud Phase 3 was decommissioned 2026-10-02). Dropping it
 from the unit needs an agent restart -- see that file.
 
-A service only appears once it has been active at least once this boot. So
-`ollama` is **absent until you run `cortex/scripts/cortex.sh up`** — that is
-expected, not a fault.
+A service only appears once it has been active at least once this boot.
 
 **The blind spot worth knowing:** the agent reads the **system** D-Bus only
 (`agent/systemd.go` calls `dbus.NewSystemConnectionContext`). **User units are
-invisible in the Services tab.** Cortex's Open WebUI and SearXNG are user
+invisible in the Services tab.** Kortex's SearXNG and Postgres are user
 Quadlets, so they show up under Containers and never under Services. Same for
 streamcloud's user timers (`generate-daily-playlists`, `lastfm-discovery`, …).
 
 **GPU** — pinned to `nvidia-smi`, showing the RTX 3050 Ti's VRAM against its
-4000 MiB. This is the number to watch when cortex is loaded: a model that spills
-out of VRAM shows up here before it shows up as slow generation. The Intel Iris
+4000 MiB. Nothing of ours runs on the GPU since the local models were removed (2026-12-13); this shows games and the desktop. The Intel Iris
 Xe is not collected — `intel_gpu_top` needs root or `CAP_PERFMON`, and letting
 auto-detection try it just half-fails.
 
@@ -128,7 +125,7 @@ whichever sensor is hottest, which flips between CPU and GPU mid-session.
 
 ## Starting and stopping
 
-Both units **autostart on boot**. This is the opposite of what cortex does, on
+Both units **autostart on boot**. On
 purpose: a monitor that only runs when you remember to start it has no history,
 and history is most of what you want from it. The cost is small —
 
@@ -167,7 +164,7 @@ you restart, the honest check is the restart *count*, not `is-active` —
     beszel/scripts/beszel.sh status
 
 Non-zero restarts mean something lost a race at boot even though it looks fine
-now. Same check, and the same reason, as cortex.
+now.
 
 | Component | Autostart | Mechanism |
 |---|---|---|
@@ -191,7 +188,7 @@ So the ordering is sound; it is the reboot itself that is unobserved.
 Note `systemctl --user enable beszel-hub` **will not work** — Quadlet units are
 generated into `/run` and systemd refuses to enable a generated unit. The
 `[Install]` section inside `quadlets/beszel-hub.container` is what creates the
-symlink, via the generator. Same trap as cortex.
+symlink, via the generator. Same trap as kortex's Quadlets.
 
 ---
 

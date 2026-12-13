@@ -41,7 +41,7 @@ Environment=CONTAINER_DETAILS=true
 # No outbound update pings. Updating is `podman pull` + restart, deliberately.
 Environment=CHECK_UPDATES=false
 
-# :Z relabels for SELinux. Harmless here (no SELinux), consistent with cortex.
+# :Z relabels for SELinux. Harmless here (no SELinux), consistent with kortex.
 Volume=%h/.local/share/beszel/hub:/beszel_data:Z
 
 [Service]
