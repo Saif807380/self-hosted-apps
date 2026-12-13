@@ -74,12 +74,18 @@ Build **Kortex**, a local-first `systemd --user` daemon that connects Claude mod
 
 ### FR-3: Local Files & Google Drive
 
-* **FR-3.1 Live search tools (no index):** These wrap `fd` (file names), `rg` (content) and `read_file_chunk` (line ranges). Every tool has a hard output cap (§7.2).
-* **FR-3.2 Search scope:** Only directories on a configured allow-list can be searched. Defaults: `~/Documents`, `~/Notes`, and selected `~/gdrive` folders. `node_modules`, `.git`, caches and build output are always excluded.
-* **FR-3.3 Drive rules:** `fd` may run across all of `~/gdrive` because it reads names only. **`rg` and indexing run only on the selected Drive folders**, because reading file content through the mount downloads it into the 10 GB VFS cache.
-* **FR-3.4 Semantic index:** A background indexer extracts text with `markitdown` (PDF, Office, Markdown and Drive's docx/xlsx exports) and splits it into chunks of about 500 tokens. It embeds them on the CPU with `fastembed` (`BAAI/bge-small-en-v1.5`, 384 dimensions) and stores them in Postgres as `pgvector` embeddings plus a `tsvector` full-text index. Queries combine both rankings with Reciprocal Rank Fusion (RRF).
-* **FR-3.5 Change detection:** Local folders use `watchdog` (inotify). **Drive folders are polled** by comparing modification times (e.g. from `rclone lsjson`), because inotify doesn't report remote changes on a FUSE mount.
-* **FR-3.6 No Drive MCP in v1:** Read and search go through the rclone mount. Writing to Drive is Tier 3.
+Find files by name and metadata first; search inside them only when that can't answer, and only inside documents.
+
+* **FR-3.1 Scope (chosen 2026-12-13):** all of Google Drive (`~/gdrive`), plus `~/Documents`, `~/Downloads`, `~/Desktop`, `~/Projects` and `/srv/media`. Hidden files and folders, `node_modules`, `__pycache__`, `venv`, `target`, `dist`, `build` and `vendor` are skipped. About 1,500 files in all (December 2026).
+* **FR-3.2 The file catalogue** (`tools/files.py`, table `files`): one row per file with path, name, kind, extension, size and modified time. No content.
+  * Local folders are rescanned every 2 minutes (well under a second at this size), simpler than watching them with inotify.
+  * Drive is listed every 10 minutes with `rclone lsjson -R`, which reads metadata from Google's API (about 4 s): it downloads nothing and doesn't touch the mount's 10 GB cache. Google Docs (exported on read) have no fixed size. Drive allows same-named files in one folder; the mount shows one, so the catalogue keeps the most recently modified.
+  * A root's rows are replaced in one transaction, so a search never sees a half-written catalogue.
+* **FR-3.3 `find_files`:** typo-tolerant name matching (`pg_trgm` word similarity; every word must match the path, file-name matches rank above folder names) with filters for kind, extension, folder, modified date and size. Up to 20 results with path, kind, size and local modified time, plus how many more matched.
+* **FR-3.4 Kinds:** document (PDF, Word, Excel, PowerPoint, OpenDocument, Markdown, text, RTF, CSV/TSV), ebook (found by name only, by choice), image, video, audio, archive, code, other.
+* **FR-3.5 Content search (task 2, next):** text extracted in the background from document kinds only (never images, video, audio, archives, code, keys or e-books), once per changed file, into Postgres full-text search. `search_documents` returns the 5 best passages; `read_document` reads about 3K tokens of one document at a time. The instructions have the model use them only when `find_files` can't answer. Search by meaning (embeddings) is deferred: at this size keyword search and the model's own rephrasing should do, and pgvector is ready if it doesn't.
+* **FR-3.6 No Drive MCP in v1:** reading goes through the rclone mount. Writing to Drive is Tier 3.
+* **Measured (2026-12-13, Quick):** "where's my vietnam visa?" found the e-visa PDF in Drive in 1.9 s for $0.0008; "which tv episodes did I download most recently?" filtered videos in downloads for $0.0005.
 
 ### FR-4: Deterministic OS & KDE Plasma 6 Control
 
@@ -186,8 +192,8 @@ Typed tools (FR-4.2) can't cover every setting of every app, and adding one per 
                                                        ├─ Spend meter (per-request usage → Postgres)
                                                        └─ Tools
                                                             ├─ KDE / PipeWire / NM / power (typed)
-                                                            ├─ fd / rg / read_file_chunk (capped)
-                                                            ├─ Index search (pgvector + tsvector, RRF)
+                                                            ├─ find_files (file catalogue: names + metadata)
+                                                            ├─ search_documents / read_document (capped)
                                                             └─ Web: SearXNG search + fetch_page (all modes)
                                                                    │
 [Outputs] ◄── Chat window (streamed Markdown, approval cards) / notify-send / (M5) Kokoro TTS
@@ -203,7 +209,7 @@ Typed tools (FR-4.2) can't cover every setting of every app, and adding one per 
 | **Chat UI** | **System** PySide6 (`pyside6` 6.12 from the repos) + QML, `org.kde.layershell` (layer-shell-qt 6.8), Kirigami | CPU | §5.5 |
 | **Database** | `kortex-postgres` Quadlet: `pgvector/pgvector` Postgres 18 (pinned tag) | CPU | §5.6 |
 | **Text extraction** | `markitdown` | CPU | Replaces pymupdf |
-| **Embeddings** | `fastembed` (`BAAI/bge-small-en-v1.5`) | CPU (on demand) | About 130 MB RAM while indexing |
+| **Embeddings** | Deferred (FR-3.5); `fastembed` + pgvector if keyword search proves too weak | CPU | |
 | **Web search** | SearXNG (existing) + `fetch_page` (trafilatura), every mode | Local | FR-6 |
 | **Screen capture** | Spectacle region mode | CPU | |
 | **Voice (M5)** | openWakeWord, Silero VAD, Parakeet TDT or faster-whisper, kokoro-onnx | CPU | FR-5 |
@@ -277,7 +283,7 @@ Gotchas found in the spike:
 * **Data:** `~/.local/share/kortex/postgres`, created with copy-on-write turned off (`chattr +C`) before first start, as the Open WebUI setup did.
 * **Credentials:** `kortex/.env.postgres`, mode 600.
 * **Memory:** small `shared_buffers` (e.g. 64 MB). Starts on boot (`[Install] WantedBy=default.target`).
-* **Schema** (migrations under `kortex/db/`): `CREATE EXTENSION vector`, plus tables for conversations, messages (Pydantic AI message history serialized as JSON), spend log, document chunks (`embedding vector(384)`, `tsv tsvector`, path, mtime, chunk index) and indexer state.
+* **Schema** (migrations under `kortex/db/`): `CREATE EXTENSION vector`, plus tables for conversations and their entries (Pydantic AI history as JSON), the spend log, always-allowed commands, the file catalogue (`pg_trgm` on paths) and, in M3 task 2, document passages (`tsv tsvector`, path, modified time, passage index).
 
 ### 5.7 Repository Layout
 
@@ -301,10 +307,8 @@ kortex/
 │   ├── inhibit.py              # keep-awake: ScreenSaver + PowerManagement inhibit
 │   ├── commands.py             # run_command, allowed-command management
 │   ├── recipes.py              # find_recipe, save_recipe
-│   ├── files.py                # fd, rg, read_file_chunk, index search (RRF)
+│   ├── files.py                # file catalogue (local scan + rclone lsjson), find_files
 │   └── web.py                  # web_search (SearXNG) + fetch_page, with its guards
-├── indexer/
-│   └── indexer.py              # watchdog (local) + polling (Drive) → Postgres
 ├── ui/                         # runs on the system Python + PySide6, not the venv
 │   ├── main.py                 # window, controller and Meta+A wired together
 │   ├── chat.py                 # ChatController: state, HTTP + streamed replies
@@ -324,8 +328,7 @@ kortex/
 │   └── kortex-postgres.container
 ├── systemd/
 │   ├── kortex.service
-│   ├── kortex-ui.service
-│   └── kortex-indexer.service
+│   └── kortex-ui.service
 └── scripts/
     └── install.sh              # Quadlets + units, rerunnable, no sudo
 ```
@@ -372,7 +375,7 @@ Assumptions per turn:
 ### 7.2 Guardrails (enforced in code)
 
 1. **Fast path:** common OS commands ("volume 40", "dark mode", "open firefox") are matched by pattern and run directly, using zero tokens.
-2. **Capped tools:** `fd` returns ≤ 20 paths with size and modification time. `rg` returns ≤ 30 matches at ≤ 200 characters per line. `read_file_chunk` returns ≤ 3K tokens per call. Index search returns the top 5 chunks. SearXNG returns ≤ 8 results, and `fetch_page` ≤ 3K tokens of a page. No tool can return a whole directory or file.
+2. **Capped tools:** `find_files` returns ≤ 20 paths with kind, size and modified time. `read_document` returns ≤ 3K tokens per call. `search_documents` returns the top 5 passages. SearXNG returns ≤ 8 results, and `fetch_page` ≤ 3K tokens of a page. No tool can return a whole directory or file.
 3. **Tools by route:** each request gets only the tool groups it needs, because tool definitions are re-sent on every call.
 4. **Loop caps:** ≤ 6 tool calls per turn, then ask the user before continuing. Deep turns also set a `task_budget`.
 5. **Context hygiene:** clear old tool results from history (`anthropic_context_management`), so content read in turn 2 isn't paid for again in turns 3–10.
@@ -393,8 +396,8 @@ Tasks are done one at a time, with approval between them (see `.claude/CLAUDE.md
 | **M0: Cleanup & foundation** | Rename `cortex/` → `kortex/` and keep SearXNG (unit name unchanged). Remove Ollama, Open WebUI, modelfiles, bench and serve scripts, and the tailscale serve on 8443. Update CONTEXT-MAP, Trove and Beszel docs. Add the `kortex-postgres` Quadlet with pgvector and the `uv` project skeleton. | SearXNG still serves Trove. `kortex-postgres` listens only on `127.0.0.1:5433` with `vector` installed. Ollama and Open WebUI are fully removed (disk space recovered). |
 | **M1: Core daemon, chat window, KDE control** | Spike: Pydantic AI + Haiku 5.5 (effort, caching, one approval tool, image input). Spike: layer-shell window focus behaviour. Then the FastAPI daemon, mode router, fast path, Postgres conversation store, spend meter, `tools/kde_os.py`, safety tiers, the chat window, and the general command layer (FR-7). Shortcut: Meta+A. | Typing *"set brightness to 40%, enable dark mode, and open Firefox"* in the chat window does all three with `notify-send` feedback. A Tier 3 action shows an approval card. *"Always show the tab bar in Dolphin"* works with no new typed tool (recipe → `kwriteconfig6`), and after "Always allow" the same command runs again without a card. The window docks bottom-right, hides on focus loss and can go fullscreen. |
 | **M2: Circle-to-search** | Spectacle region capture → chat window, using the web search from FR-6. Shortcut: Meta+Shift+A. | Selecting an on-screen error message returns a web-sourced explanation in the chat window within about 3–5 s on Quick. |
-| **M3: Local files & Drive** | `fd`/`rg`/`read_file_chunk` with caps; indexer (watchdog for local folders, polling for Drive) → pgvector + tsvector; RRF search. | Kortex finds and summarizes a specific local PDF and a specific Drive document without loading whole files into context. |
-| **M4: systemd, tray & hardening** | User units for daemon, UI and indexer; tray icon (status, mode, today's spend); daily cap; console budget alert; behaviour when Postgres is down. | Everything starts on Plasma login, survives restarts, and degrades cleanly when Postgres is down. |
+| **M3: Local files & Drive** | Task 1: file catalogue (local rescans + `rclone lsjson` for Drive) and `find_files` by name and metadata. Task 2: document text extraction in the background, `search_documents` and `read_document`, used only when names don't answer. | Kortex finds and summarizes a specific local PDF and a specific Drive document without loading whole files into context. |
+| **M4: systemd, tray & hardening** | User units for the daemon and UI (the catalogue runs inside the daemon); tray icon (status, mode, today's spend); daily cap; console budget alert; behaviour when Postgres is down. | Everything starts on Plasma login, survives restarts, and degrades cleanly when Postgres is down. |
 | **M5: Voice** | Benchmark Parakeet vs faster-whisper; openWakeWord, VAD, KDE push-to-talk over D-Bus, kokoro-onnx streaming. Shortcut: **ask the user**. | Wake word and push-to-talk both work; first spoken word in about 2.5 s or less; no VRAM, or ≤ 1 GB if the GPU is used. |
 
 ---
