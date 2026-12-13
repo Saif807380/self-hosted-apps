@@ -156,6 +156,15 @@ sudo systemctl daemon-reload && sudo systemctl restart prowlarr
 
 Then clear the ladders — a successful **Test** is the only thing that resets them, in Prowlarr *and* again in Sonarr/Radarr. Expect to retry: the ISP resets connections intermittently on both address families (~1/10 for `1337x.to`, ~5/10 for `eztvx.to`), so a single failed test means nothing.
 
+**This now heals itself.** `scripts/heal-indexers.sh`, run every 30 minutes by `heal-indexers.timer`, checks Prowlarr's back-offs and Sonarr's and Radarr's indexer health. When anything is failing it runs **Test All** in Prowlarr first (its back-off answers `429` without trying the site), then in Sonarr and Radarr, three attempts each. Once indexers pass, it re-searches Seerr requests that are approved but have nothing downloading (series by season, films by id, at most five per run), because neither Sonarr nor Radarr re-searches old missing items on their own: on 2026-12-13 a Haikyu!! request had been stuck since October. It doesn't search everything missing (455 episodes then), which would hit the indexers' request limits and start the cycle again. Needs `PROWLARR_API_KEY` and `SEERR_API_KEY` in `.env`. Enable it once:
+
+```bash
+cd ~/Projects/self-hosted-apps/streamcloud/systemd-user
+systemctl --user link "$PWD/heal-indexers.service"
+systemctl --user enable --now "$PWD/heal-indexers.timer"
+journalctl --user -u heal-indexers   # what each run found and did
+```
+
 **What this does not fix:** indexers failing for their own reasons. `apibay.org` (The Pirate Bay) serves a Cloudflare *"Rate Limited"* page that reproduces from plain curl, and `nyaa.si` is IPv4-only with no Cloudflare, so FlareSolverr never engages and ISP interference hits it directly. Those recover on their own once the ladders are no longer pinned at 24h.
 
 ### If subtitles never appear
@@ -340,7 +349,7 @@ streamcloud/
 ├── docs/                         # Blog post drafts (see plan)
 ├── quadlets/                     # systemd quadlets (planned migration target)
 ├── scripts/                      # prune-video.sh, ytm-csv-to-list.sh, music-rip-opus.sh
-├── systemd-user/                 # User-level timers (sports-grab, disk-prune)
+├── systemd-user/                 # User-level timers (disk-prune, heal-indexers, music)
 ├── .env                          # Secrets — chmod 600, gitignored
 ├── .env.example                  # Template
 └── .gitignore
@@ -372,7 +381,7 @@ Phone clients (Tempo / PixelPlay) must be uninstalled by hand. The `navidrome` s
 Nothing below was deleted. Note which parts are **gitignored and therefore local to this laptop only** — a fresh clone will not have them:
 
 - `scripts/` — `add-music.sh`, `fix_tags.py`, `empty-trash.py`, `lastfm-discovery.py`, `jspf-to-m3u.py`, `generate-listenbrainz-playlists.sh`, `music-rip-opus.sh`, `ytm-*.sh`, `bulk_clean/` *(tracked)*
-- `systemd-user/` — all 12 unit files, including the 8 music ones (4 timers + 4 services) *(tracked)*
+- `systemd-user/` — all 14 unit files, including the 8 music ones (4 timers + 4 services) and heal-indexers *(tracked)*
 - `.env.example` — documents the `LISTENBRAINZ_*`, `NAVIDROME_*` and `LAST_FM_*` key names *(tracked)*
 - `.env` — the actual keys *(gitignored, local only)*
 - `config/music-archive.txt`, `config/ytm-library.txt` *(gitignored, empty)*

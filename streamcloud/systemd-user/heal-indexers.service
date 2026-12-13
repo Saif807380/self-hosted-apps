@@ -1,0 +1,9 @@
+[Unit]
+Description=Streamcloud — reset backed-off indexers and re-search stuck requests
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/Projects/self-hosted-apps/streamcloud/scripts/heal-indexers.sh
+Nice=10
