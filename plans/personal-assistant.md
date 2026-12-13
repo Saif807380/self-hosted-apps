@@ -177,6 +177,29 @@ Typed tools (FR-4.2) can't cover every setting of every app, and adding one per 
   * Why recipes matter, found while writing the first one: Dolphin 26 doesn't keep view settings (hidden files, view mode, sorting) in `dolphinrc` or `.directory` files but in a `user.kde.fm.viewproperties#1` extended attribute on `~/.local/share/dolphin/view_properties/global`. A model guessing `kwriteconfig6 dolphinrc` would report success while nothing changed.
 * **FR-7.8 Later, not in this task:** MCP servers for apps outside KDE (Pydantic AI's `MCPServerStdio` toolsets, routed per request). Claude's tool search once the tool count passes about 30.
 
+### FR-8: Connectors to the User's Apps (M6)
+
+Kortex answers questions about the user's other self-hosted apps through built-in tool modules (`tools/trove.py`, `tools/streamcloud.py`, `tools/beszel.py`), one per app. They're not MCP servers: the apps are local, there's no second client to share them with, and built-in tools reuse the daemon's tiers, approval cards, caps and tests. Each tool returns a short summary, not the app's raw JSON. Credentials go in `.env.kortex`, mode 600; Trove and Beszel need none.
+
+* **FR-8.1 Trove (built 2026-12-13).** Trove's ConnectRPC API, as JSON through its web proxy (`KORTEX_TROVE_URL`, default `http://127.0.0.1:3000/api`). The only write is adding a game to the wishlist; for any other change (books, statuses, ratings) Kortex says to do it in Trove.
+  * `list_games(search?, status?, device?)`: games with their status (wishlist / owned / played / dropped), device, rating, years played and sale alert. Answers "is X on my wishlist?".
+  * `game_deals()`: wishlisted games discounted now, biggest discount first, with the price, the discount, whether it's the lowest Trove has seen, and the store link.
+  * `game_picks()`: this week's picks, games on sale Trove expects the user to like, with its one-line pitch.
+  * `game_details(title)`: one game's current price in each store (US eShop prices also in rupees), its lowest price, and Trove's verdict on which device to play it on. When several games match, it lists them so the model asks which.
+  * `list_books(search?, tag?, year_read?, min_rating?)`: books read, with the author, rating, years read and tags. The user's review is included when five or fewer books match. Tags match loosely ("scifi" finds "Sci-fi"); an unknown tag returns the real ones. Collections are left out: there are none, and the API doesn't list a collection's books.
+  * `add_to_wishlist(title, igdb_id?, device?)` (safe tier: runs, then a desktop notification; easy to undo in Trove). It searches IGDB through Trove's catalog, as Trove's own picks do, then creates the game as wishlisted and links it to the IGDB entry, which sets the proper title and queues a price check. If the link fails, the game is still added and Trove's worker matches it on its next check.
+    * **Several matches** (e.g. "Resident Evil 4": the 2005 original, its PC version, the 2011 HD release and the 2023 remake all have that exact title) are listed with year and platforms and nothing is added. The model asks which unless the user's words settle it, then calls again with the igdb_id. It keeps the ids to itself.
+    * A game already in Trove, under any status, isn't added again. Listed matches note which are already in Trove, since IGDB has duplicates: "silksong" also finds a 2021 "Hollow Knight Silksong" entry, and Kortex answered that the real one is already wishlisted.
+  * A title search that finds nothing suggests the closest titles, since a spoken or misspelt title misses Trove's substring search. Lists are capped at 30, picks at 8, reviews at 300 characters. If Trove is down, the tool says so and the turn goes on.
+  * **Measured live (Quick, 2026-12-13):** wishlist deals $0.0010; "is Astro Bot on my wishlist?" $0.0002; "Hollow Knight on Steam or Switch?" $0.0004 (it compared the Steam sale with the eShop price in rupees, using the device verdict); "5-star books read in 2024" $0.0004. That last one added *Sea of Monsters* from its own knowledge of the series in 2 of 3 runs, in Quick and in Normal. After adding an instruction to list a tool's results exactly, it was correct in 6 of 6.
+* **FR-8.2 Streamcloud (requests behind approval).** Seerr (`127.0.0.1:5055`) with its admin API key, plus Radarr and Sonarr for download progress and Jellyfin for "is it ready?".
+  * `search_titles(query, kind?, year?)`: Seerr's search without people, at most 5 candidates: title, year, film or series, number of seasons, a one-line synopsis, and whether it's already available, partly available or requested.
+  * **Several matches:** when the user's words (a year, "the series", "the new one") or one exact title settle it, the model goes ahead; otherwise it asks one short question naming 2–4 options ("Dune (2021 film), Dune (1984 film) or Dune: Prophecy (2024 series)?"). A title already available or requested is reported, not requested again.
+  * `request_title(tmdb_id, kind, seasons?)` **always needs approval.** The card is built from Seerr's own details for that TMDB id (title, year, type, seasons), not from the model's arguments, so a wrong pick shows before anything downloads. A series gets all seasons unless the user names some.
+  * `download_status(title?)`: Seerr's request status plus the Radarr and Sonarr queues (progress, time left, stalled), and whether Jellyfin has it. Not qBittorrent directly: it runs inside the VPN namespace, and the queues already carry its progress.
+* **FR-8.3 Beszel (read-only).** The hub's PocketBase API at `127.0.0.1:8090` (auto-login, so no credentials). Current CPU, memory, disk, temperatures and network for the machine; per-container use (containers are prefixed by app: `compose_*` Streamcloud, `infra_*` Trove, `kortex-*`); and short history summaries ("highest CPU today") computed in the tool, not raw series.
+* **FR-8.4 Tool count.** Trove brings the agent to 35 tools; Streamcloud and Beszel add about six more. Tool definitions are re-sent on every request (cached), so once M6 is done, measure whether routing tool groups per request or Pydantic AI's deferred tool loading lowers cost without hurting answers.
+
 ---
 
 ## 4. Non-Functional Requirements
@@ -329,7 +352,10 @@ kortex/
 │   ├── commands.py             # run_command, allowed-command management
 │   ├── recipes.py              # find_recipe, save_recipe
 │   ├── files.py                # file catalogue (local scan + rclone lsjson), find_files
-│   └── web.py                  # web_search (SearXNG) + fetch_page, with its guards
+│   ├── web.py                  # web_search (SearXNG) + fetch_page, with its guards
+│   ├── trove.py                # M6: games, deals, picks and books in Trove (read-only)
+│   ├── streamcloud.py          # M6: Seerr search and requests, download status
+│   └── beszel.py               # M6: system and container stats
 ├── ui/                         # runs on the system Python + PySide6, not the venv
 │   ├── main.py                 # window, controller and Meta+A wired together
 │   ├── chat.py                 # ChatController: state, HTTP + streamed replies
@@ -434,6 +460,7 @@ Tasks are done one at a time, with approval between them (see `.claude/CLAUDE.md
 | **M3: Local files & Drive** | Task 1: file catalogue (local rescans + `rclone lsjson` for Drive) and `find_files` by name and metadata. Task 2: document text extraction in the background, `search_documents` and `read_document`, used only when names don't answer. | Kortex finds and summarizes a specific local PDF and a specific Drive document without loading whole files into context. |
 | **M4: systemd, tray & hardening** | User units for the daemon and UI (the catalogue runs inside the daemon); tray icon (status, mode, today's spend); Deep cap $0.50/day; console budget alert (set by the user); behaviour when Postgres is down (§5.8). | Everything starts on Plasma login, survives restarts, and degrades cleanly when Postgres is down. |
 | **M5: Voice** | Benchmark (done: Parakeet over Whisper, FR-5.2); push-to-talk on Meta+S with Silero VAD, Parakeet and Kokoro through sherpa-onnx, replies spoken sentence by sentence. Wake word deferred (FR-5.5). | Push-to-talk works; first spoken word in about 2.5 s or less after releasing; no VRAM. |
+| **M6: Connectors** (FR-8) | Task 1: Trove (games, deals, picks, books; adding a game to the wishlist). Task 2: Streamcloud (Seerr search, approval-gated requests, download status). Task 3: Beszel (system and container stats). Then measure the tool count (FR-8.4). | "Which wishlisted games are on sale?", "add Elden Ring to my wishlist", "what did I read in 2025?", "request Dune" (one question if ambiguous, then an approval card showing Seerr's title), "how's the download going?" and "what's using the most memory?" all answer correctly from the apps. |
 
 ---
 

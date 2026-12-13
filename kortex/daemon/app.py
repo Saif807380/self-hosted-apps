@@ -64,6 +64,7 @@ from tools.files import Catalogue, files_toolset
 from tools.inhibit import STATE_FILE, SleepBlocker
 from tools.kde_os import Desktop
 from tools.recipes import RECIPES_DIR, recipe_toolset
+from tools.trove import trove_toolset
 from tools.web import web_toolset
 from voice import drop_idle
 from voice.listen import Listener
@@ -527,7 +528,7 @@ app = create_app(
     desktop=desktop,
     policy=Policy.load(),
     recipes_dir=RECIPES_DIR,
-    toolsets=[web_toolset(), files_toolset(), documents_toolset()],
+    toolsets=[web_toolset(), files_toolset(), documents_toolset(), trove_toolset()],
     workers=[
         Catalogue().keep_fresh,
         Library().keep_extracted,
