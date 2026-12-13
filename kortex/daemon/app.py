@@ -58,6 +58,7 @@ from pydantic_ai.usage import RunUsage
 from .agent import (
     DEFAULT_MODE, MODES, USAGE_LIMITS, VOICE_INSTRUCTIONS, Deps, anthropic_model, build_agent, cost_usd, model_settings,
 )
+from tools.beszel import beszel_toolset
 from tools.commands import Execute, command_toolset
 from tools.documents import Library, documents_toolset
 from tools.files import Catalogue, files_toolset
@@ -541,7 +542,7 @@ app = create_app(
     desktop=desktop,
     policy=Policy.load(),
     recipes_dir=RECIPES_DIR,
-    toolsets=[web_toolset(), files_toolset(), documents_toolset(), trove_toolset(), streamcloud_toolset()],
+    toolsets=[web_toolset(), files_toolset(), documents_toolset(), trove_toolset(), streamcloud_toolset(), beszel_toolset()],
     workers=[
         Catalogue().keep_fresh,
         Library().keep_extracted,
