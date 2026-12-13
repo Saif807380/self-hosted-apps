@@ -26,7 +26,7 @@ class Settings:
     def from_env(cls) -> "Settings":
         return cls(
             database_url=os.environ.get("KORTEX_DATABASE_URL") or postgres_url_from_env(),
-            deep_daily_cap_usd=Decimal(os.environ.get("KORTEX_DEEP_DAILY_CAP_USD", "1.00")),
+            deep_daily_cap_usd=Decimal(os.environ.get("KORTEX_DEEP_DAILY_CAP_USD", "0.50")),
         )
 
 

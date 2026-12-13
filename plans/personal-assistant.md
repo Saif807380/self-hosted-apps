@@ -67,7 +67,7 @@ Build **Kortex**, a local-first `systemd --user` daemon that connects Claude mod
 
 ### FR-2: Screen-Region Search ("Circle to Search")
 
-* **FR-2.1 Capture:** **Meta+Shift+A** (chosen 2026-12-13; it was freed from Plasma's "Walk through activities (Reverse)") hides the chat window so it isn't in the shot, then runs Spectacle's own region picker in the background: `spectacle --region --background --nonotify --output <file>`. Escape cancels and nothing happens. Spectacle's "Accept on click-and-release" (`useReleaseToCapture=true` in `[General]` of `spectaclerc`) must be on, or Spectacle waits for an Accept click after the selection; it's a Spectacle-wide setting, so it applies to its own region captures too (set 2026-12-13; M4's setup should apply it). The window process registers the shortcut with kglobalaccel, so it can be rebound in System Settings → Shortcuts → Kortex.
+* **FR-2.1 Capture:** **Meta+Shift+A** (chosen 2026-12-13; it was freed from Plasma's "Walk through activities (Reverse)") hides the chat window so it isn't in the shot, then runs Spectacle's own region picker in the background: `spectacle --region --background --nonotify --output <file>`. Escape cancels and nothing happens. Spectacle's "Accept on click-and-release" (`useReleaseToCapture=true` in `[General]` of `spectaclerc`) must be on, or Spectacle waits for an Accept click after the selection; it's a Spectacle-wide setting, so it applies to its own region captures too (set 2026-12-13; `scripts/install.sh` applies it). The window process registers the shortcut with kglobalaccel, so it can be rebound in System Settings → Shortcuts → Kortex.
 * **FR-2.2 Ask:** The window opens with the screenshot attached as a thumbnail and the cursor in the message box, so you can ask something specific ("translate this", "why does this fail?"). Pressing `Enter` on an empty box sends *"What is this? Explain it, and search the web if that helps."* The thumbnail can be removed before sending.
 * **FR-2.3 Model:** the chat's current mode (Quick by default: Haiku 5.5 reads images), with the web search tools (FR-6).
 * **FR-2.4 Storage:** screenshots are written to `$XDG_RUNTIME_DIR/kortex` (a per-user, mode-700 folder on a tmpfs cleared at logout). Each new capture deletes the previous ones; the daemon has already read the image and stored it with the chat.
@@ -343,6 +343,13 @@ kortex/
     └── install.sh              # Quadlets + units, rerunnable, no sudo
 ```
 
+### 5.8 Services (M4)
+
+* **`kortex.service`** (the daemon) and **`kortex-ui.service`** (the chat window) are systemd user services, `WantedBy` and `PartOf` `graphical-session.target`: they start at Plasma login and stop at logout. The daemon's desktop tools need the session's D-Bus and Wayland display, which Plasma imports into the user manager; checked in the running daemon's environment.
+* The daemon runs from the venv (`.venv/bin/uvicorn`), with `.env.kortex` and `.env.postgres` as `EnvironmentFile`s, after `kortex-postgres` and `searxng`. `Restart=on-failure` (checked: killed with SIGKILL, back within 5 s).
+* **`NoNewPrivileges=yes`** on the daemon: nothing it runs can gain privileges, whatever `policy.toml` says. Apps it opens with `kstart` run in their own units, so they're unaffected.
+* `scripts/install.sh` installs the Quadlets and both services (with the checkout's path filled in), runs `uv sync --frozen`, applies Spectacle's accept-on-release setting, and enables the services. It's safe to rerun.
+
 ---
 
 ## 6. Local API Contracts
@@ -391,7 +398,7 @@ Assumptions per turn:
 5. **Context hygiene:** clear old tool results from history (`anthropic_context_management`), so content read in turn 2 isn't paid for again in turns 3–10.
 6. **Prompt caching:** the system prompt and tool definitions are fixed and placed first, with no timestamps or IDs in that cached part.
 7. **Deep is explicit:** only the user's toggle selects it. There is no automatic upgrade to Sonnet on failure.
-8. **Spend meter:** `usage` from every response is logged to Postgres and shown per chat and per day. **Deep mode is refused past a daily cap** (configurable, default $1/day).
+8. **Spend meter:** `usage` from every response is logged to Postgres and shown per chat and per day. **Deep mode is refused past a daily cap** (`KORTEX_DEEP_DAILY_CAP_USD`, default **$0.50/day**, chosen 2026-12-13: about 7–10 Deep web questions).
 9. **Session expiry:** one-shot and voice turns expire after 5–10 minutes of inactivity. Chats persist until the user starts a new one.
 10. **Provider alert:** a budget alert in the Anthropic Console as a backstop.
 
@@ -425,5 +432,3 @@ Tasks are done one at a time, with approval between them (see `.claude/CLAUDE.md
 ## 10. Open Questions
 
 * **Shortcuts:** push-to-talk and wake-word mute (M5), asked then. (Chat toggle: Meta+A. Region search: Meta+Shift+A.)
-* **Search scope:** which `~/gdrive` folders to index (M3).
-* **Daily Deep cap:** the default is $1/day; confirm in M4.

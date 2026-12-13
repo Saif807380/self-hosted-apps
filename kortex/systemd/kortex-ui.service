@@ -1,0 +1,18 @@
+# The Kortex chat window (Meta+A, Meta+Shift+A). Installed by scripts/install.sh,
+# which fills in @KORTEX@. Runs on the system Python and its PySide6, not the venv.
+[Unit]
+Description=Kortex chat window
+Documentation=file://@KORTEX@/README.md
+PartOf=graphical-session.target
+After=graphical-session.target plasma-workspace.target kortex.service
+Wants=kortex.service
+
+[Service]
+Type=exec
+WorkingDirectory=@KORTEX@/ui
+ExecStart=/usr/bin/python3 @KORTEX@/ui/main.py
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=graphical-session.target

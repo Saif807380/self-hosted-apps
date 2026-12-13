@@ -8,10 +8,11 @@ models run locally.
 The plan, decisions and milestones are in
 [`plans/personal-assistant.md`](../plans/personal-assistant.md).
 
-**Status: M1 done (2026-12-13).** The daemon works (chats, streaming replies,
-desktop tools, policy-governed commands and recipes, approvals, spend log) and
-so does the chat window (**Meta+A**). Next: M2, circle-to-search. Neither
-is a systemd service until M4; start them by hand as below. SearXNG and Postgres run as services already.
+**Status: M1–M3 done; M4 in progress (2026-12-13).** The daemon (chats,
+desktop tools, commands and recipes, web search, file and document search,
+approvals, spend log) and the chat window (**Meta+A**, circle-to-search
+**Meta+Shift+A**) run as systemd user services that start with the Plasma
+session. Voice (M5) is last.
 
 > This directory used to be `cortex` — Ollama + Open WebUI + SearXNG. The local
 > models and Open WebUI were removed on 2026-12-13; SearXNG stayed, because
@@ -72,7 +73,22 @@ completely, including the password from `.env.postgres` being applied again.
 
 ---
 
+## Services
+
+`scripts/install.sh` installs everything and is safe to rerun: the Quadlets,
+the venv (`uv sync --frozen`), and two user services tied to the Plasma
+session, `kortex.service` (the daemon) and `kortex-ui.service` (the chat
+window). Both start at login, stop at logout and restart if they crash. The
+daemon runs with `NoNewPrivileges`, so nothing it runs can use sudo.
+
+```bash
+systemctl --user restart kortex kortex-ui     # after pulling changes
+journalctl --user -u kortex -f                # the daemon's log
+```
+
 ## The daemon
+
+To run it by hand instead (stop the service first):
 
 ```bash
 cd kortex
@@ -136,6 +152,8 @@ grant no permissions. Kortex offers to save new ones; saved ones appear in
 `recipes/` for you to review and commit.
 
 ## The chat window
+
+By hand (stop `kortex-ui` first):
 
 ```bash
 /usr/bin/python3 kortex/ui/main.py
