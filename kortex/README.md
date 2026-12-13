@@ -124,10 +124,13 @@ grant no permissions. Kortex offers to save new ones; saved ones appear in
 ```
 
 **Meta+A** shows and hides it; Escape hides it, and so does clicking anywhere
-else. It runs on the **system** Python and its `pyside6` package, not the uv
+else. **Meta+Shift+A** is circle-to-search: select a screen region and the
+window opens with it attached; ask about it, or press Enter for "What is this?".
+
+It runs on the **system** Python and its `pyside6` package, not the uv
 venv: pip's PySide6 bundles its own Qt, which can't load KDE's layer-shell and
-Breeze modules. The window registers Meta+A itself, so the shortcut does
-nothing while the window process isn't running, and it can be rebound in
+Breeze modules. The window registers both shortcuts itself, so they do
+nothing while the window process isn't running, and they can be rebound in
 System Settings → Shortcuts → Kortex.
 
 ### Tests

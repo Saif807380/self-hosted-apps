@@ -1,6 +1,6 @@
 """How the chat window reads the daemon's streams and saved chats (ui/protocol.py, no Qt)."""
 
-from ui.protocol import approval_item, items_from_chat, split_events, tool_item
+from ui.protocol import SCREENSHOT_QUESTION, approval_item, items_from_chat, query_body, split_events, tool_item
 
 
 def test_events_split_across_network_chunks_are_reassembled():
@@ -45,3 +45,12 @@ def test_a_command_card_shows_the_exact_command_and_offers_always_only_if_every_
     assert card["can_always"] is True
     assert approval_item([command, shell])["can_always"] is False
     assert tool_item(command, "done")["detail"] == "kwriteconfig6 --key 'Two words' true"
+
+
+def test_a_screenshot_goes_with_the_question_or_the_default_one():
+    shot = "/run/user/1000/kortex/capture-1.png"
+
+    assert query_body("  translate this ", "quick", shot) == {"text": "translate this", "mode": "quick", "image_path": shot}
+    assert query_body("", "deep", shot) == {"text": SCREENSHOT_QUESTION, "mode": "deep", "image_path": shot}
+    assert query_body("hi", "quick") == {"text": "hi", "mode": "quick"}
+    assert query_body("   ", "quick") is None

@@ -1,5 +1,6 @@
-"""The Kortex chat window. Meta+A (rebindable in System Settings → Shortcuts → Kortex)
-shows and hides it.
+"""The Kortex chat window. Meta+A shows and hides it; Meta+Shift+A captures a screen
+region and opens the window with it attached (circle-to-search). Both can be
+rebound in System Settings → Shortcuts → Kortex.
 
 Runs on the system Python and its PySide6 package, not the uv venv: pip's
 PySide6 bundles its own Qt, which can't load KDE's QML modules (layer-shell,
@@ -16,11 +17,14 @@ from PySide6.QtCore import QMetaObject, QTimer
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtQml import QQmlApplicationEngine
 
+from capture import RegionCapture
 from chat import ChatController
-from shortcut import META, GlobalShortcut
+from shortcut import META, SHIFT, GlobalShortcut
 
 QML = Path(__file__).resolve().parent / "qml" / "ChatWindow.qml"
 KEY_A = 0x41
+# Time for the compositor to take the hidden window off the screen before the capture.
+HIDE_BEFORE_CAPTURE_MS = 200
 
 
 def main() -> int:
@@ -36,8 +40,22 @@ def main() -> int:
         return 1
     window = engine.rootObjects()[0]
 
-    shortcut = GlobalShortcut("kortex", "toggle-chat", "Kortex", "Open or close the chat", META | KEY_A)
-    shortcut.pressed.connect(lambda: QMetaObject.invokeMethod(window, "toggle"))
+    toggle = GlobalShortcut("kortex", "toggle-chat", "Kortex", "Open or close the chat", META | KEY_A)
+    toggle.pressed.connect(lambda: QMetaObject.invokeMethod(window, "toggle"))
+
+    capture = RegionCapture()
+    search = GlobalShortcut("kortex", "circle-search", "Kortex", "Ask about a screen region", META | SHIFT | KEY_A)
+
+    def handle_search() -> None:
+        window.setProperty("visible", False)  # keep the window out of the screenshot
+        QTimer.singleShot(HIDE_BEFORE_CAPTURE_MS, capture.start)
+
+    def handle_captured(path: str) -> None:
+        chat.attach(path)
+        QMetaObject.invokeMethod(window, "showForCapture")
+
+    search.pressed.connect(handle_search)
+    capture.captured.connect(handle_captured)
 
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda *_: app.quit())

@@ -11,7 +11,7 @@ from decimal import Decimal
 from PySide6.QtCore import Property, QAbstractListModel, QByteArray, QModelIndex, QObject, Qt, QUrl, Signal, Slot
 from PySide6.QtNetwork import QNetworkAccessManager, QNetworkReply, QNetworkRequest
 
-from protocol import approval_item, items_from_chat, split_events, tool_item
+from protocol import approval_item, items_from_chat, query_body, split_events, tool_item
 
 DAEMON = "http://127.0.0.1:8765"
 MODES = ("quick", "normal", "deep")
@@ -81,6 +81,7 @@ class ChatController(QObject):
         self._cost = Decimal(0)
         self._busy = False
         self._daemon_up = True
+        self._attachment = ""  # a screenshot to send with the next message
         self._buffer = b""
         self._text_open = False  # whether streamed text extends the last assistant item
 
@@ -96,6 +97,7 @@ class ChatController(QObject):
     busy = Property(bool, lambda self: self._busy, notify=changed)
     daemonUp = Property(bool, lambda self: self._daemon_up, notify=changed)
     chats = Property("QVariantList", lambda self: self._chats, notify=chatsChanged)
+    attachment = Property(str, lambda self: self._attachment, notify=changed)
 
     # -------------------------------------------------------- actions (QML)
 
@@ -114,13 +116,22 @@ class ChatController(QObject):
             self.changed.emit()
 
     @Slot(str)
+    def attach(self, path: str) -> None:
+        self._attachment = path
+        self.changed.emit()
+
+    @Slot()
+    def clearAttachment(self) -> None:
+        self.attach("")
+
+    @Slot(str)
     def send(self, text: str) -> None:
-        text = text.strip()
-        if self._busy or not text:
+        body = query_body(text, self._mode, self._attachment)
+        if self._busy or body is None:
             return
-        self._messages.append({"kind": "user", "text": text, "has_image": False})
+        self._messages.append({"kind": "user", "text": body["text"], "has_image": "image_path" in body})
+        self._attachment = ""
         self._set_busy(True)
-        body = {"text": text, "mode": self._mode}
         if self._chat_id is None:
             self._request("POST", "/chats", None, lambda chat: self._start_chat(chat["id"], body))
         else:
