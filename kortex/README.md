@@ -99,6 +99,24 @@ addresses (PRD FR-6). A web question costs about $0.002 on Quick and a few
 cents on Deep. Claude's own web search was tried for Deep and dropped: no
 better, same cost (measurements in FR-6).
 
+### Files
+
+`find_files` finds files by name (typo-tolerant) and metadata across Google Drive,
+`~/Documents`, `~/Downloads`, `~/Desktop`, `~/Projects` and `/srv/media` (PRD
+FR-3). The daemon keeps a catalogue of them in Postgres: local folders are
+rescanned every 2 minutes, and Drive is listed every 10 minutes with
+`rclone lsjson`, which downloads nothing. The folders are `LOCAL_ROOTS` in
+`tools/files.py`.
+
+`search_documents` and `read_document` search and read inside documents only
+(PDF, Office, OpenDocument, Markdown, text). A background worker extracts each
+new or changed document once into Postgres; Drive documents are downloaded with
+`rclone cat`. To see what couldn't be read and why:
+
+```bash
+psql -h 127.0.0.1 -p 5433 -U kortex kortex -c "SELECT problem, count(*) FROM documents WHERE problem IS NOT NULL GROUP BY 1"
+```
+
 ### Commands, policy and recipes
 
 Anything the typed tools don't cover goes through `run_command` (PRD FR-7): one

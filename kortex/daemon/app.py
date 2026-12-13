@@ -12,11 +12,12 @@ Run:  uv run --env-file .env.kortex --env-file .env.postgres \
         uvicorn daemon.app:app --host 127.0.0.1 --port 8765
 """
 
+import asyncio
 import json
 import logging
 import mimetypes
 import uuid
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import asdict, replace
 from datetime import datetime
@@ -56,6 +57,8 @@ from pydantic_ai.usage import RunUsage
 
 from .agent import DEFAULT_MODE, MODES, USAGE_LIMITS, Deps, anthropic_model, build_agent, cost_usd, model_settings
 from tools.commands import Execute, command_toolset
+from tools.documents import Library, documents_toolset
+from tools.files import Catalogue, files_toolset
 from tools.kde_os import Desktop
 from tools.recipes import RECIPES_DIR, recipe_toolset
 from tools.web import web_toolset
@@ -98,11 +101,13 @@ def create_app(
     policy: Policy | None = None,
     execute: Execute | None = None,
     recipes_dir: Path | None = None,
+    workers: Sequence[Callable[[Database], Awaitable[None]]] = (),
 ) -> FastAPI:
     """`models` maps a mode to the model to run; tests pass a scripted one. With a `desktop`, the
     agent gets the desktop tools and common commands skip the model (fastpath.py). With a
     `policy`, it gets run_command (FR-7), which runs commands through `execute`. With a
-    `recipes_dir`, it gets find_recipe and save_recipe."""
+    `recipes_dir`, it gets find_recipe and save_recipe. `workers` run in the background for
+    the daemon's lifetime, each given the database (the file catalogue, document text)."""
     if desktop is not None:
         toolsets = [*toolsets, desktop_toolset(desktop, notify)]
     if policy is not None:
@@ -131,9 +136,12 @@ def create_app(
         app.state.settings = resolved
         app.state.db = db
         app.state.store = PostgresConversationStore(db.pool)
+        running = [asyncio.create_task(work(db)) for work in workers]
         try:
             yield
         finally:
+            for task in running:
+                task.cancel()
             await db.close()
 
     app = FastAPI(title="kortex", lifespan=lifespan)
@@ -420,4 +428,10 @@ def sse(events: AsyncIterator[str]) -> StreamingResponse:
     return StreamingResponse(events, media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
 
 
-app = create_app(desktop=Desktop(), policy=Policy.load(), recipes_dir=RECIPES_DIR, toolsets=[web_toolset()])
+app = create_app(
+    desktop=Desktop(),
+    policy=Policy.load(),
+    recipes_dir=RECIPES_DIR,
+    toolsets=[web_toolset(), files_toolset(), documents_toolset()],
+    workers=[Catalogue().keep_fresh, Library().keep_extracted],
+)
