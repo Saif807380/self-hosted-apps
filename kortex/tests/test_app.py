@@ -6,7 +6,7 @@ from decimal import Decimal
 import psycopg
 import pytest
 from fastapi.testclient import TestClient
-from pydantic_ai import FunctionToolset, Tool
+from pydantic_ai import ApprovalRequired, FunctionToolset, RunContext, Tool
 from pydantic_ai.messages import ModelRequest, ToolReturnPart, UserPromptPart
 from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 from pydantic_ai.usage import RunUsage
@@ -30,7 +30,14 @@ def delete_file(path: str) -> str:
     return f"Deleted {path}"
 
 
-TOOLSET = FunctionToolset([Tool(get_volume), Tool(delete_file, requires_approval=True)])
+def request_film(ctx: RunContext, tmdb_id: int) -> str:
+    """Asks for approval itself, with a summary of what it looked up."""
+    if not ctx.tool_call_approved:
+        raise ApprovalRequired(metadata={"summary": "Request Dune (2021 film) in Seerr?"})
+    return f"Requested {tmdb_id}"
+
+
+TOOLSET = FunctionToolset([Tool(get_volume), Tool(delete_file, requires_approval=True), Tool(request_film)])
 
 
 async def scripted(messages, info):
@@ -46,6 +53,8 @@ async def scripted(messages, info):
         yield {0: DeltaToolCall(name="run_command", json_args=args, tool_call_id=f"cmd_{len(messages)}")}
     elif "delete" in prompt:
         yield {0: DeltaToolCall(name="delete_file", json_args='{"path": "/tmp/old.txt"}', tool_call_id="call_1")}
+    elif "request" in prompt:
+        yield {0: DeltaToolCall(name="request_film", json_args='{"tmdb_id": 438631}', tool_call_id="call_r")}
     elif "volume" in prompt:
         yield {0: DeltaToolCall(name="get_volume", json_args="{}", tool_call_id="call_v")}
     else:
@@ -137,6 +146,19 @@ def test_a_privileged_tool_waits_for_approval_then_runs(client):
     assert deleted == ["/tmp/old.txt"]
     assert reply_text(resumed) == "Result: Deleted /tmp/old.txt"
     assert client.get(f"/chats/{chat}").json()["pending"] == []
+
+
+def test_a_tool_that_asks_for_approval_puts_its_summary_on_the_card(client):
+    chat = new_chat(client)
+
+    [card] = approvals(events(ask(client, chat, "request dune")))
+
+    assert card["summary"] == "Request Dune (2021 film) in Seerr?"
+    assert client.get(f"/chats/{chat}").json()["pending"][0]["summary"] == card["summary"]
+
+    resumed = events(client.post(f"/chats/{chat}/approve", json={"decisions": {"call_r": "once"}}))
+
+    assert reply_text(resumed) == "Result: Requested 438631"
 
 
 def test_a_denied_tool_never_runs(client):

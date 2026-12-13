@@ -5,7 +5,7 @@ An item is a dict with a `kind`:
   user       text, has_image
   assistant  text (Markdown)
   tool       tool_call_id, tool_name, detail, status: running | done | denied
-  approval   approvals [{tool_call_id, tool_name, args, can_always}], detail, can_always,
+  approval   approvals [{tool_call_id, tool_name, args, can_always, summary?}], detail, can_always,
              status: pending | approved | denied
   error      text
 """
@@ -61,8 +61,11 @@ def tool_item(call: dict, status: str) -> dict:
 
 
 def approval_detail(call: dict) -> str:
-    """What the card shows: the exact command and why, or the recipe to be saved."""
+    """What the card shows: the exact command and why, the recipe to be saved, or the tool's own
+    summary of what it will do (e.g. Seerr's title for a request)."""
     args = call["args"]
+    if call.get("summary"):
+        return call["summary"]
     match call["tool_name"]:
         case "run_command":
             return f"$ {shlex.join(args['argv'])}\n{args.get('reason', '')}".rstrip()
