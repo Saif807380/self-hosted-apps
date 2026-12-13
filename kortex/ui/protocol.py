@@ -17,12 +17,15 @@ import shlex
 SCREENSHOT_QUESTION = "What is this? Explain it, and search the web if that helps."
 
 
-def query_body(text: str, mode: str, image_path: str = "") -> dict | None:
-    """The /query request for what the user typed, or None if there's nothing to send."""
+def query_body(text: str, mode: str, image_path: str = "", speak: bool = False) -> dict | None:
+    """The /query request for what the user typed or said, or None if there's nothing to send.
+    `speak`: it came by push-to-talk, so the reply is read aloud."""
     text = text.strip() or (SCREENSHOT_QUESTION if image_path else "")
     if not text:
         return None
-    return {"text": text, "mode": mode} | ({"image_path": image_path} if image_path else {})
+    return {"text": text, "mode": mode} | ({"image_path": image_path} if image_path else {}) | (
+        {"speak": True} if speak else {}
+    )
 
 
 def parse_event(block: bytes) -> tuple[str, dict]:

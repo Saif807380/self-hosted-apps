@@ -107,6 +107,14 @@ Answers:
 """
 
 
+# Added for push-to-talk questions, whose replies are read aloud (PRD FR-5.3).
+VOICE_INSTRUCTIONS = """\
+This message was spoken and your reply will be read aloud. Answer in one to three short
+sentences of plain speech: no Markdown, lists, tables, code, links or file paths unless the
+user asked for one (then say it briefly). Say numbers and units the way a person would.
+"""
+
+
 def build_agent(toolsets: Sequence[AbstractToolset] = ()) -> Agent:
     """The agent has no fixed model: each run passes the model of the chat's mode."""
     agent = Agent(

@@ -17,6 +17,8 @@ DAEMON = "http://127.0.0.1:8765"
 MODES = ("quick", "normal", "deep")
 ROLES = ("kind", "text", "has_image", "tool_call_id", "tool_name", "detail", "approvals", "can_always", "status")
 NOT_RUNNING = "The Kortex daemon isn't running."
+NOTHING_HEARD = "Didn't catch that. Hold Meta+S while you speak, then let go."
+STILL_ANSWERING = "Kortex is still answering. Ask again when it's done."
 
 
 class MessagesModel(QAbstractListModel):
@@ -84,6 +86,9 @@ class ChatController(QObject):
         self._attachment = ""  # a screenshot to send with the next message
         self._spent_today = Decimal(0)  # from /health, for the tray
         self._database_up = True
+        self._voice = ""  # push-to-talk: "", "listening" or "transcribing"
+        self._listen_pending = False  # the /voice/listen request hasn't finished yet
+        self._release_waiting = False  # released before it had
         self._buffer = b""
         self._text_open = False  # whether streamed text extends the last assistant item
 
@@ -102,6 +107,7 @@ class ChatController(QObject):
     attachment = Property(str, lambda self: self._attachment, notify=changed)
     spentToday = Property(str, lambda self: f"${self._spent_today:.2f}", notify=changed)
     databaseUp = Property(bool, lambda self: self._database_up, notify=changed)
+    voiceState = Property(str, lambda self: self._voice, notify=changed)
 
     # -------------------------------------------------------- actions (QML)
 
@@ -130,7 +136,57 @@ class ChatController(QObject):
 
     @Slot(str)
     def send(self, text: str) -> None:
-        body = query_body(text, self._mode, self._attachment)
+        self._ask(text, speak=False)
+
+    @Slot()
+    def startListening(self) -> None:
+        """Push-to-talk pressed (or auto-repeating while held)."""
+        if self._voice:
+            return
+        self._voice, self._listen_pending, self._release_waiting = "listening", True, False
+        self.changed.emit()
+        self._request("POST", "/voice/listen", None, self._on_listening, on_error=self._end_voice)
+
+    @Slot()
+    def stopListening(self) -> None:
+        """Push-to-talk released. A quick tap can release before the daemon has started
+        listening; then the transcription waits for it, so the two can't arrive out of order."""
+        if self._voice != "listening":
+            return
+        if self._listen_pending:
+            self._release_waiting = True
+            return
+        self._transcribe()
+
+    @Slot()
+    def quiet(self) -> None:
+        """Stop a reply that's being read aloud."""
+        self._request("POST", "/voice/quiet", None, lambda _: None, quiet=True)
+
+    def _on_listening(self, _result) -> None:
+        self._listen_pending = False
+        if self._release_waiting:
+            self._transcribe()
+
+    def _transcribe(self) -> None:
+        self._voice = "transcribing"
+        self.changed.emit()
+        self._request("POST", "/voice/transcribe", None, self._on_transcript, on_error=self._end_voice)
+
+    def _on_transcript(self, result: dict) -> None:
+        self._end_voice()
+        text = (result or {}).get("text", "").strip()
+        if not text or self._busy:
+            self._messages.append({"kind": "error", "text": STILL_ANSWERING if text else NOTHING_HEARD})
+            return
+        self._ask(text, speak=True)
+
+    def _end_voice(self) -> None:
+        self._voice = ""
+        self.changed.emit()
+
+    def _ask(self, text: str, speak: bool) -> None:
+        body = query_body(text, self._mode, self._attachment, speak=speak)
         if self._busy or body is None:
             return
         self._messages.append({"kind": "user", "text": body["text"], "has_image": "image_path" in body})
@@ -245,14 +301,18 @@ class ChatController(QObject):
 
     # ---------------------------------------------------------------- http
 
-    def _request(self, method: str, path: str, body: dict | None, on_json, quiet: bool = False) -> None:
+    def _request(self, method: str, path: str, body: dict | None, on_json, quiet: bool = False,
+                 on_error=None) -> None:
         reply = self._send(method, path, body)
 
         def finished() -> None:
             self._release(reply)
-            if _status(reply) in (200, 201):
+            if _status(reply) in (200, 201, 204):
                 on_json(json.loads(reply.readAll().data() or b"null"))
-            elif not quiet:
+                return
+            if on_error is not None:
+                on_error()
+            if not quiet:
                 self._show_error(reply)
                 self._set_busy(False)
 

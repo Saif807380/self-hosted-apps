@@ -1,6 +1,7 @@
 """The Kortex chat window. Meta+A shows and hides it; Meta+Shift+A captures a screen
 region and opens the window with it attached (circle-to-search). Both can be
-rebound in System Settings → Shortcuts → Kortex. A tray icon shows whether the
+rebound in System Settings → Shortcuts → Kortex. Holding Meta+S records a spoken
+question (push-to-talk); the reply is read aloud. A tray icon shows whether the
 daemon is up, the mode and today's spend.
 
 Runs on the system Python and its PySide6 package, not the uv venv: pip's
@@ -25,6 +26,7 @@ from tray import Tray
 
 QML = Path(__file__).resolve().parent / "qml" / "ChatWindow.qml"
 KEY_A = 0x41
+KEY_S = 0x53
 # Time for the compositor to take the hidden window off the screen before the capture.
 HIDE_BEFORE_CAPTURE_MS = 200
 
@@ -62,6 +64,14 @@ def main() -> int:
 
     search.pressed.connect(handle_search)
     capture.captured.connect(handle_captured)
+    talk = GlobalShortcut("kortex", "push-to-talk", "Kortex", "Hold to talk", META | KEY_S)
+
+    def handle_talk() -> None:
+        QMetaObject.invokeMethod(window, "showForVoice")
+        chat.startListening()
+
+    talk.pressed.connect(handle_talk)
+    talk.released.connect(chat.stopListening)
     tray = Tray(chat, toggle=handle_toggle, search=handle_search)  # noqa: F841 -- kept alive for the app's life
 
     for sig in (signal.SIGINT, signal.SIGTERM):

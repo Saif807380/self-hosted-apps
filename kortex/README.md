@@ -8,11 +8,11 @@ models run locally.
 The plan, decisions and milestones are in
 [`plans/personal-assistant.md`](../plans/personal-assistant.md).
 
-**Status: M1–M4 done (2026-12-13).** The daemon (chats,
+**Status: M1–M5 done (2026-12-13; wake word deferred).** The daemon (chats,
 desktop tools, commands and recipes, web search, file and document search,
 approvals, spend log) and the chat window (**Meta+A**, circle-to-search
 **Meta+Shift+A**) run as systemd user services that start with the Plasma
-session. Voice (M5) is last.
+session. Push-to-talk (**Meta+S**) asks by voice and reads the reply aloud.
 
 > This directory used to be `cortex` — Ollama + Open WebUI + SearXNG. The local
 > models and Open WebUI were removed on 2026-12-13; SearXNG stayed, because
@@ -166,6 +166,13 @@ By hand (stop `kortex-ui` first):
 **Meta+A** shows and hides it; Escape hides it, and so does clicking anywhere
 else. **Meta+Shift+A** is circle-to-search: select a screen region and the
 window opens with it attached; ask about it, or press Enter for "What is this?".
+**Meta+S** is push-to-talk: hold it, ask, let go. The transcript appears in the
+chat and the reply is read aloud (Escape or Meta+S stops it). Speech never
+leaves the machine; only the transcript goes to Claude. The voice models
+(`~/.local/share/kortex/models`, fetched by `scripts/install.sh`) load on first
+use and are dropped after 10 idle minutes. `KORTEX_VOICE` in `.env.kortex`
+picks another Kokoro voice (e.g. `bm_george`).
+
 A tray icon shows whether the daemon and its database are up (a warning icon
 when either isn't), the
 mode and today's spend; click it to open the chat, or use its menu to switch

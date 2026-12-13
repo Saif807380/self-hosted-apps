@@ -58,6 +58,15 @@ ApplicationWindow {
         input.forceActiveFocus()
     }
 
+    // Push-to-talk: open where the transcript and reply will appear.
+    function showForVoice() {
+        showHistory = false
+        show()
+        requestActivate()
+        chat.checkDaemon()
+        messages.follow = true
+    }
+
     // The approval card waiting for a decision, if any: it gets the keyboard.
     property var pendingCard: null
 
@@ -65,7 +74,13 @@ ApplicationWindow {
 
     SystemPalette { id: pal }
 
-    Shortcut { sequence: "Escape"; onActivated: win.showHistory ? (win.showHistory = false) : win.hide() }
+    Shortcut {
+        sequence: "Escape"
+        onActivated: {
+            chat.quiet()  // also stops a reply being read aloud
+            win.showHistory ? (win.showHistory = false) : win.hide()
+        }
+    }
     Shortcut { sequence: "Ctrl+N"; onActivated: { chat.newChat(); win.showHistory = false } }
 
     Rectangle {
@@ -394,6 +409,16 @@ ApplicationWindow {
                         }
                     }
                 }
+            }
+
+            // ---------------------------------------------- push-to-talk
+            Label {
+                Layout.fillWidth: true
+                visible: chat.voiceState !== ""
+                text: chat.voiceState === "listening" ? "🎙  Listening… release Meta+S to send" : "Transcribing…"
+                font.bold: chat.voiceState === "listening"
+                color: chat.voiceState === "listening" ? win.negative : pal.text
+                horizontalAlignment: Text.AlignHCenter
             }
 
             // ------------------------------------------------- attachment

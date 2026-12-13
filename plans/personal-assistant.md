@@ -104,7 +104,7 @@ Find files by name and metadata first; search inside them only when that can't a
   * **Audio:** `wpctl` (set or step volume, toggle mute, switch output)
   * **Display:** `org.kde.ScreenBrightness` over D-Bus (each display has its own scale; the LG monitor's is 0–10,000 via DDC), Night Color through the `Toggle Night Color` shortcut (it inhibits rather than disables, so state is `enabled and not inhibited`), `plasma-apply-colorscheme` (BreezeDark / BreezeLight)
   * **Connectivity & media:** `nmcli`, `bluetoothctl`, `playerctl`
-  * **Keep awake ("caffeine"):** block automatic sleep and idle screen locking, for some minutes or until allowed again, through the freedesktop `ScreenSaver.Inhibit` and `PowerManagement.Inhibit` calls, the same ones the tray toggle uses. KDE ties an inhibition to the D-Bus connection that asked for it, so the daemon holds one open (`dbus-fast`) for as long as the block lasts; a daemon restart releases it. KDE applies a new inhibition after about 5 seconds.
+  * **Keep awake ("caffeine"):** block automatic sleep and idle screen locking, for some minutes or until allowed again, through the freedesktop `ScreenSaver.Inhibit` and `PowerManagement.Inhibit` calls, the same ones the tray toggle uses. KDE ties an inhibition to the D-Bus connection that asked for it, so the daemon holds one open (`dbus-fast`) for as long as the block lasts. An active block is also saved to `$XDG_RUNTIME_DIR/kortex/sleep-block.json` and restored, with its original end time, when the daemon restarts (fixed 2026-12-13: restarts had silently dropped it); the file is cleared at logout, so a block never outlives the session. KDE applies a new inhibition after about 5 seconds.
   * **Power:** lock through `org.freedesktop.ScreenSaver.Lock`, suspend through PowerDevil's `suspendToRam`. Not `loginctl lock-session` or `systemctl suspend`: a systemd user service has no login session, which those need.
 * **FR-4.3 Three safety tiers**, enforced in code and not by the prompt:
   * **Tier 1 `READ_ONLY`:** runs silently (status queries, searches, reading files).
@@ -113,11 +113,22 @@ Find files by name and metadata first; search inside them only when that can't a
 
 ### FR-5: Voice Interface (final milestone, M5)
 
-* **FR-5.1 Wake word:** `openWakeWord` on the CPU, listening to 16 kHz mono PipeWire audio. Muted while text-to-speech is playing.
-* **FR-5.2 Push-to-talk:** Hold-to-talk through a KDE global shortcut, using the press and release signals of `kglobalaccel` over D-Bus (to be verified on Plasma 6). **Not evdev**: the user isn't in the `input` group, and that group can read every keystroke.
-* **FR-5.3 End of speech and transcription:** Silero VAD on the CPU (about 1.0 s of trailing silence). Transcription candidates are **Parakeet TDT 0.6B (ONNX, CPU)** and `faster-whisper` (`small.en`, int8). Benchmark both on the user's own voice, then pick one.
-* **FR-5.4 Spoken replies:** Streamed sentence by sentence into `kokoro-onnx` on the CPU and played through PipeWire. Push-to-talk can interrupt playback.
-* **FR-5.5 Sessions:** Voice turns expire after 5–10 minutes of inactivity. Transcripts appear in the chat window.
+Decided 2026-12-13: push-to-talk on **Meta+S**, the **laptop's built-in microphone** (the default PipeWire source), and **no wake word for now**. Everything runs on the CPU; only the transcribed text goes to Claude, like a typed message.
+
+* **FR-5.1 Push-to-talk:** hold **Meta+S** and speak; release to send. It uses the press and release signals of `kglobalaccel` over D-Bus (confirmed on Plasma 6 in M1). **Not evdev**: the user isn't in the `input` group, and that group can read every keystroke. Pressing it while Kortex is speaking interrupts the speech.
+* **FR-5.2 Transcription: Parakeet TDT 0.6B v2** (int8, through `sherpa-onnx`), chosen by benchmark on the user's own voice (`kortex/voice/bench.py`, ten Kortex-style sentences recorded with `voice/record_samples.sh` on the laptop mic, 4 CPU threads):
+
+  | Engine | Word errors | Per sentence | Peak RAM |
+  | --- | --- | --- | --- |
+  | **Parakeet TDT 0.6B v2** (sherpa-onnx, int8) | **5/87 (5.7%)** | **0.43 s** | 1.18 GB |
+  | Whisper small.en (faster-whisper, int8) | 24/87 (27.6%) | 1.86 s (max 5.3 s) | 1.31 GB |
+
+  Parakeet's misses were small ("darkwood" for "dark mode", "Mirisa"); Whisper's often changed the meaning ("blocks will fall 2 hours"). Silero VAD (also through sherpa-onnx) trims silence before transcription.
+* **FR-5.3 Spoken replies:** streamed sentence by sentence into Kokoro (through `sherpa-onnx`) on the CPU and played through PipeWire.
+* **FR-5.4 Sessions:** transcripts and replies appear in the chat window, in the current chat. The window shows "Listening…" while the shortcut is held, then "Transcribing…". Escape, or pressing Meta+S again, stops a reply being spoken.
+* **How it runs:** in the daemon (`voice/listen.py`, `voice/speak.py`), behind `/voice/listen`, `/voice/transcribe` and `/voice/quiet`, with `speak: true` on `/query` for a spoken question (which adds instructions for short, plain spoken answers). Audio comes from `pw-record` and stays in memory; replies play through `pw-play`. The models load on first use and are dropped after 10 idle minutes (Parakeet about 1.2 GB, Kokoro about 0.3 GB). Speech is **kokoro-onnx** (voice `af_heart`, `KORTEX_VOICE` to change), not sherpa-onnx's Kokoro: sherpa-onnx 2.x has no espeak front end, so its Kokoro skips any word missing from its word list ("Hong Kong" vanished). kokoro-onnx produces speech at about 0.15× real time on 4 threads. Parakeet returns nothing for silence or noise, so no separate voice-activity detector is used.
+* **Measured live (2026-12-13):** transcription took 0.11–0.20 s for 1.6–3.7 s of speech. The first spoken word came 2.6 s after the reply started for simple questions, and 4.4–6.9 s when Claude used tools or searched first.
+* **FR-5.5 Wake word: deferred.** "Hey kortex" was tested with sherpa-onnx's open-vocabulary keyword spotter (the 3.3M-parameter GigaSpeech model, no training needed): it caught at most 1 of 5 of the user's recordings at any sensitivity, because the phrase runs together when spoken naturally (Parakeet itself heard "Econex", "Ego text"). The spotter itself works (it finds its bundled examples). Options for later: openWakeWord's pre-trained "hey jarvis", or training a custom "hey kortex" openWakeWord model.
 
 ### FR-6: Web Search
 
@@ -422,7 +433,7 @@ Tasks are done one at a time, with approval between them (see `.claude/CLAUDE.md
 | **M2: Circle-to-search** | Spectacle region capture → chat window, using the web search from FR-6. Shortcut: Meta+Shift+A. | Selecting an on-screen error message returns a web-sourced explanation in the chat window within about 3–5 s on Quick. |
 | **M3: Local files & Drive** | Task 1: file catalogue (local rescans + `rclone lsjson` for Drive) and `find_files` by name and metadata. Task 2: document text extraction in the background, `search_documents` and `read_document`, used only when names don't answer. | Kortex finds and summarizes a specific local PDF and a specific Drive document without loading whole files into context. |
 | **M4: systemd, tray & hardening** | User units for the daemon and UI (the catalogue runs inside the daemon); tray icon (status, mode, today's spend); Deep cap $0.50/day; console budget alert (set by the user); behaviour when Postgres is down (§5.8). | Everything starts on Plasma login, survives restarts, and degrades cleanly when Postgres is down. |
-| **M5: Voice** | Benchmark Parakeet vs faster-whisper; openWakeWord, VAD, KDE push-to-talk over D-Bus, kokoro-onnx streaming. Shortcut: **ask the user**. | Wake word and push-to-talk both work; first spoken word in about 2.5 s or less; no VRAM, or ≤ 1 GB if the GPU is used. |
+| **M5: Voice** | Benchmark (done: Parakeet over Whisper, FR-5.2); push-to-talk on Meta+S with Silero VAD, Parakeet and Kokoro through sherpa-onnx, replies spoken sentence by sentence. Wake word deferred (FR-5.5). | Push-to-talk works; first spoken word in about 2.5 s or less after releasing; no VRAM. |
 
 ---
 
@@ -438,4 +449,4 @@ Tasks are done one at a time, with approval between them (see `.claude/CLAUDE.md
 
 ## 10. Open Questions
 
-* **Shortcuts:** push-to-talk and wake-word mute (M5), asked then. (Chat toggle: Meta+A. Region search: Meta+Shift+A.)
+* **Wake word:** "hey jarvis" (openWakeWord, pre-trained) or a custom-trained "hey kortex" (FR-5.5). Shortcuts: chat Meta+A, region search Meta+Shift+A, push-to-talk Meta+S.

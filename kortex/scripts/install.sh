@@ -77,6 +77,25 @@ done
 (cd "$KORTEX" && uv sync --frozen --quiet)
 echo "Synced the venv from uv.lock"
 
+# Voice models (PRD FR-5), downloaded once: Parakeet for transcription (about 480 MB)
+# and Kokoro for speech (about 115 MB). Nothing here runs on the GPU.
+MODELS="$HOME/.local/share/kortex/models"
+mkdir -p "$MODELS/kokoro-onnx"
+if [[ ! -d "$MODELS/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8" ]]; then
+  echo "Downloading Parakeet (speech to text)..."
+  curl -fL --progress-bar \
+    https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-nemo-parakeet-tdt-0.6b-v2-int8.tar.bz2 \
+    | tar xj -C "$MODELS"
+fi
+for file in kokoro-v1.0.int8.onnx voices-v1.0.bin; do
+  if [[ ! -f "$MODELS/kokoro-onnx/$file" ]]; then
+    echo "Downloading Kokoro $file (speech)..."
+    curl -fL --progress-bar -o "$MODELS/kokoro-onnx/$file" \
+      "https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.0/$file"
+  fi
+done
+echo "Voice models are in $MODELS"
+
 # The daemon and chat window services, with this checkout's path filled in.
 UNIT_DIR="$HOME/.config/systemd/user"
 mkdir -p "$UNIT_DIR"

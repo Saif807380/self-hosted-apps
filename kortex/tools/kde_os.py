@@ -13,6 +13,7 @@ which those two need, while ScreenSaver and PowerDevil act for the session.
 import asyncio
 import configparser
 import json
+import logging
 import re
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass
@@ -25,6 +26,8 @@ from pydantic_ai import ModelRetry
 from .inhibit import InhibitFailed, SleepBlocker
 
 Run = Callable[[Sequence[str]], Awaitable[str]]
+
+log = logging.getLogger(__name__)
 
 SINK = "@DEFAULT_AUDIO_SINK@"
 BRIGHTNESS = ("org.kde.ScreenBrightness", "/org/kde/ScreenBrightness")
@@ -226,6 +229,13 @@ class Desktop:
             raise CommandFailed(str(exc)) from exc
         until = self._blocker.until
         return f"Sleep and screen locking blocked until {until:%H:%M}" if until else "Sleep and screen locking blocked"
+
+    async def restore_sleep_block(self) -> None:
+        """At daemon startup: put back a sleep block the previous process had (inhibit.py)."""
+        try:
+            await self._blocker.restore()
+        except InhibitFailed:
+            log.warning("couldn't restore the sleep block", exc_info=True)
 
     async def allow_sleep(self) -> str:
         """Undo block_sleep: let the computer sleep and lock on idle again."""
