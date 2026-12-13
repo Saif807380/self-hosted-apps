@@ -6,14 +6,19 @@ requires-python = ">=3.14"
 dependencies = [
     "dbus-fast>=5.2.0",
     "fastapi>=0.168.0",
+    "httpx>=0.28",
     "psycopg-pool>=3.3.4",
     "psycopg[binary]>=3.3.10",
     "pydantic-ai-slim[anthropic]>=2.81,<3",
+    "trafilatura>=2",
     "uvicorn>=0.56.0",
 ]
 
 [dependency-groups]
 dev = [
-    "httpx>=0.29.0",
     "pytest>=9.2.0",
 ]
+
+[tool.pytest.ini_options]
+# See daemon/__init__.py: trafilatura's urllib3 import warns about an unused SOCKS proxy.
+filterwarnings = ["ignore:SOCKS support in urllib3"]

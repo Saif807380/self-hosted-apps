@@ -58,6 +58,7 @@ from .agent import DEFAULT_MODE, MODES, USAGE_LIMITS, Deps, anthropic_model, bui
 from tools.commands import Execute, command_toolset
 from tools.kde_os import Desktop
 from tools.recipes import RECIPES_DIR, recipe_toolset
+from tools.web import web_toolset
 
 from .config import Settings
 from .db import Database
@@ -419,4 +420,4 @@ def sse(events: AsyncIterator[str]) -> StreamingResponse:
     return StreamingResponse(events, media_type="text/event-stream", headers={"Cache-Control": "no-cache"})
 
 
-app = create_app(desktop=Desktop(), policy=Policy.load(), recipes_dir=RECIPES_DIR)
+app = create_app(desktop=Desktop(), policy=Policy.load(), recipes_dir=RECIPES_DIR, toolsets=[web_toolset()])

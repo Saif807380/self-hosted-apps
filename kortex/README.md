@@ -91,6 +91,14 @@ Quick check:
 curl -s 127.0.0.1:8765/health
 ```
 
+### Web search
+
+Every mode searches through SearXNG (`web_search`) and reads pages with
+`fetch_page`, which opens only links already in the chat and only public
+addresses (PRD FR-6). A web question costs about $0.002 on Quick and a few
+cents on Deep. Claude's own web search was tried for Deep and dropped: no
+better, same cost (measurements in FR-6).
+
 ### Commands, policy and recipes
 
 Anything the typed tools don't cover goes through `run_command` (PRD FR-7): one
