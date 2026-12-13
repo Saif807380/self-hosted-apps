@@ -4,7 +4,7 @@ A turn streams back as server-sent events:
   token             {"text", "new_part"}   reply text as it arrives
   tool_call         {"tool_call_id", "tool_name", "args"}
   tool_result       {"tool_call_id", "tool_name", "denied"}
-  approval_required {"approvals": [{"tool_call_id", "tool_name", "args", "can_always"}]}
+  approval_required {"approvals": [{"tool_call_id", "tool_name", "args", "can_always", "summary"?}]}
   done              {"usage", "cost_usd"}
   error             {"message"}
 
@@ -64,6 +64,7 @@ from tools.files import Catalogue, files_toolset
 from tools.inhibit import STATE_FILE, SleepBlocker
 from tools.kde_os import Desktop
 from tools.recipes import RECIPES_DIR, recipe_toolset
+from tools.streamcloud import streamcloud_toolset
 from tools.trove import trove_toolset
 from tools.web import web_toolset
 from voice import drop_idle
@@ -141,8 +142,15 @@ def create_app(
         would ask about, never for one it always asks about."""
         return policy is not None and call.tool_name == "run_command" and decide(policy, command(call)) == "ask"
 
-    def approval_json(call: ToolCallPart) -> dict:
-        return {**call_json(call), "can_always": can_always(call)}
+    def approvals_json(requests: DeferredToolRequests | None) -> list[dict]:
+        """The cards to show. A tool that looked up what it's about to do (request_title) gives
+        a summary to show in place of its arguments."""
+        if not requests:
+            return []
+        return [
+            {**call_json(call), "can_always": can_always(call)} | card_summary(requests.metadata.get(call.tool_call_id))
+            for call in requests.approvals
+        ]
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
@@ -213,7 +221,7 @@ def create_app(
             **summary(record),
             "cost_usd": str(await spent_on_chat(request.app.state.db.pool, chat_id)),
             "messages": display_messages(conversation.messages),
-            "pending": [approval_json(call) for call in pending_approvals(conversation)],
+            "pending": approvals_json(conversation.deferred_tool_requests),
         }
 
     @app.delete("/chats/{chat_id}", status_code=204)
@@ -414,7 +422,7 @@ def create_app(
             return
 
         if isinstance(result.output, DeferredToolRequests):
-            yield sse_event("approval_required", {"approvals": [approval_json(c) for c in result.output.approvals]})
+            yield sse_event("approval_required", {"approvals": approvals_json(result.output)})
         yield sse_event("done", {"usage": usage_json(usage), "cost_usd": str(cost)})
 
     return app
@@ -492,6 +500,11 @@ def command(call: ToolCallPart) -> list[str]:
     return call.args_as_dict().get("argv", [])
 
 
+def card_summary(metadata: dict | None) -> dict:
+    text = (metadata or {}).get("summary")
+    return {"summary": text} if text else {}
+
+
 def call_json(part: ToolCallPart) -> dict:
     return {"tool_call_id": part.tool_call_id, "tool_name": part.tool_name, "args": part.args_as_dict()}
 
@@ -528,7 +541,7 @@ app = create_app(
     desktop=desktop,
     policy=Policy.load(),
     recipes_dir=RECIPES_DIR,
-    toolsets=[web_toolset(), files_toolset(), documents_toolset(), trove_toolset()],
+    toolsets=[web_toolset(), files_toolset(), documents_toolset(), trove_toolset(), streamcloud_toolset()],
     workers=[
         Catalogue().keep_fresh,
         Library().keep_extracted,

@@ -47,6 +47,13 @@ def test_a_command_card_shows_the_exact_command_and_offers_always_only_if_every_
     assert tool_item(command, "done")["detail"] == "kwriteconfig6 --key 'Two words' true"
 
 
+def test_a_card_with_a_summary_shows_it_instead_of_the_arguments():
+    request = {"tool_call_id": "r", "tool_name": "request_title", "can_always": False,
+               "args": {"tmdb_id": 438631, "kind": "movie"}, "summary": "Request Dune (2021 film) in Seerr?"}
+
+    assert approval_item([request])["detail"] == "Request Dune (2021 film) in Seerr?"
+
+
 def test_a_screenshot_goes_with_the_question_or_the_default_one():
     shot = "/run/user/1000/kortex/capture-1.png"
 
