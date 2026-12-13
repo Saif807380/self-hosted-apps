@@ -45,11 +45,11 @@ Environment=DOCKER_HOST=unix://%t/podman/podman.sock
 # ".service" is appended unless the pattern already ends in ".service" or
 # "timer" (agent/systemd.go:getServicePatterns), which is why the trove timer
 # below is spelled out in full.
-Environment=SERVICE_PATTERNS=jellyfin,navidrome,sonarr,radarr,prowlarr,bazarr,ollama,tailscaled,systemd-resolved,proton.VPN,trove-tailscale-cert.timer
+Environment=SERVICE_PATTERNS=jellyfin,navidrome,sonarr,radarr,prowlarr,bazarr,tailscaled,systemd-resolved,proton.VPN,trove-tailscale-cert.timer
 
 # Two GPUs here: Intel Iris Xe and an RTX 3050 Ti. intel_gpu_top needs root or
 # CAP_PERFMON, so auto-detection half-fails; nvidia-smi runs unprivileged and
-# the NVIDIA reading is the one that matters (it is cortex's 4 GB VRAM budget).
+# the NVIDIA reading is the one that matters.
 Environment=GPU_COLLECTOR=nvidia-smi
 
 # No SENSORS whitelist, deliberately -- I tried one and took it out.

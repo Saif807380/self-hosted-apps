@@ -1,0 +1,330 @@
+# Technical Product Requirements Document (PRD)
+
+## Project: Kortex — KDE Plasma Personal AI Assistant (CachyOS)
+
+| Field | Details |
+| --- | --- |
+| **Document Version** | 2.0 (supersedes 1.0) |
+| **Date** | December 13, 2026 |
+| **Target OS / DE** | CachyOS (Arch-based Linux) / KDE Plasma 6 (Wayland) |
+| **Hardware Baseline** | NVIDIA RTX 3050 Ti Laptop (4 GB VRAM), two monitors (DP-1 2560×1440, eDP-1 1920×1080) |
+| **Location in repo** | `kortex/` (the former `cortex/` directory, renamed and trimmed; see M0) |
+
+---
+
+## 1. Executive Summary
+
+### 1.1 Background
+
+Off-the-shelf desktop AI assistants on Linux don't combine Wayland-native screen selection ("Circle to Search"), unified local and Google Drive retrieval, deterministic KDE Plasma 6 system control, and hands-free voice. Commercial clients either leave these features out on Linux or rely on brittle pixel-based GUI automation.
+
+### 1.2 Objective
+
+Build **Kortex**, a local-first `systemd --user` daemon that connects Claude models to deterministic Linux and KDE Plasma 6 tools. It's reached through a floating chat window, a screen-region search, and (last) a voice interface.
+
+### 1.3 What changed from v1.0
+
+| Area | v1.0 | v2.0 decision | Why |
+| --- | --- | --- | --- |
+| Main UI | One-shot prompt popup | **Persistent floating chat window** (FR-1) | The popup only covered single questions |
+| Models | Gemini 3.5 Flash-Lite + Claude | **Claude only** (Haiku 5.5 / Sonnet 5.5) | Haiku 5.5 is cheaper than Flash-Lite ($0.10/$0.50 vs $0.30/$2.50 per 1M) and reads images; one provider means one SDK and one prompt cache |
+| Agent framework | Pydantic AI (unexamined) vs Google ADK | **Pydantic AI** | See §5.3 |
+| Reasoning control | "Thinking budget 0" | **Quick / Normal / Deep toggle** (model + effort) | Current Claude models are controlled by `effort`; Sonnet 5.5 rejects disabled thinking |
+| Storage | SQLite + sqlite-vec + FTS5 | **Dedicated Postgres with pgvector**, its own container | Decoupled from Trove's Postgres |
+| Screen capture | Spectacle + custom PySide6 lasso canvas | **Spectacle's built-in region picker** | The lasso was cropped to a rectangle anyway; a fullscreen Wayland overlay is the hardest UI piece to get right |
+| Google Drive | rclone mount and/or Drive MCP | **Existing rclone mount at `~/gdrive` only** | Already running; Docs export as docx/xlsx |
+| Local inference | faster-whisper on GPU; local LLMs out of scope "for now" | **No local LLMs at all**; Ollama and Open WebUI removed | You decided not to run models locally |
+| Voice | Milestone 4 | **Last milestone** (M5) | Built after everything else is solid |
+| Shortcuts | Fixed in the PRD | **To be decided at each milestone** | Ask the user when a binding is needed |
+
+---
+
+## 2. Target Environment & Constraints
+
+* **OS:** CachyOS (rolling) with a Wayland session under KDE Plasma 6.
+* **GPU:** Nothing in M0–M4 uses the GPU. Voice (M5) runs on the CPU too, unless a benchmark shows the GPU is needed; the cap is **≤ 1 GB VRAM** if it is.
+* **No local LLMs.** All reasoning, vision and web search go to the Claude API.
+* **Existing infrastructure Kortex depends on:**
+  * **SearXNG**: `searxng.service` user Quadlet on `127.0.0.1:8888`. It moves into `kortex/` and Trove keeps using it.
+  * **Google Drive**: `rclone-gdrive.service` mounts `gdrive:` at `~/gdrive` (`--vfs-cache-mode full`, 24h cache age, 10 GB cache cap).
+* **Keyboard shortcuts:** every binding is **TBD**. Implementation stops and asks the user when a milestone needs one.
+
+---
+
+## 3. Functional Requirements
+
+### FR-1: Floating Chat Window (primary UI)
+
+* **FR-1.1 Toggle:** A global shortcut (TBD) shows and hides the chat window.
+* **FR-1.2 Placement:** Docked to the **bottom-right corner of the active screen** with a margin. Compact by default (about 420×600 px logical).
+* **FR-1.3 Dismissal:** The window **hides when it loses focus**. The conversation is kept and reappears on the next toggle.
+* **FR-1.4 Fullscreen:** A control expands the window to fill the active screen and back.
+* **FR-1.5 Conversation:** Multi-turn chat with streamed Markdown replies. History persists in Postgres until the user starts a new chat. Earlier chats can be reopened.
+* **FR-1.6 Mode toggle (Quick / Normal / Deep):** One three-step control in the window header (see §5.4). It sticks per chat and resets to Quick on a new chat. The running cost of the chat is shown beside it.
+* **FR-1.7 Inline approvals:** Tier 3 actions (FR-4.3) appear as an approval card in the chat, showing the exact command or target with Approve / Deny.
+* **FR-1.8 Unified surface:** Circle-to-search results (FR-2) and, later, voice transcripts (FR-5) open in this window.
+
+### FR-2: Screen-Region Search ("Circle to Search")
+
+* **FR-2.1 Capture:** A global shortcut (TBD) runs Spectacle's own rectangular region picker in the background (`spectacle -b -n -r -o <tmpfile>`; flags to be confirmed at implementation).
+* **FR-2.2 Query:** The cropped image opens in the chat window with a prompt bar. Pressing `Enter` on an empty prompt sends *"Identify this and search the web for relevant details"*.
+* **FR-2.3 Model:** Claude Haiku 5.5 (vision) with the web search tool (FR-6). Deep mode switches to Sonnet 5.5.
+
+### FR-3: Local Files & Google Drive
+
+* **FR-3.1 Live search tools (no index):** These wrap `fd` (file names), `rg` (content) and `read_file_chunk` (line ranges). Every tool has a hard output cap (§7.2).
+* **FR-3.2 Search scope:** Only directories on a configured allow-list can be searched. Defaults: `~/Documents`, `~/Notes`, and selected `~/gdrive` folders. `node_modules`, `.git`, caches and build output are always excluded.
+* **FR-3.3 Drive rules:** `fd` may run across all of `~/gdrive` because it reads names only. **`rg` and indexing run only on the selected Drive folders**, because reading file content through the mount downloads it into the 10 GB VFS cache.
+* **FR-3.4 Semantic index:** A background indexer extracts text with `markitdown` (PDF, Office, Markdown and Drive's docx/xlsx exports) and splits it into chunks of about 500 tokens. It embeds them on the CPU with `fastembed` (`BAAI/bge-small-en-v1.5`, 384 dimensions) and stores them in Postgres as `pgvector` embeddings plus a `tsvector` full-text index. Queries combine both rankings with Reciprocal Rank Fusion (RRF).
+* **FR-3.5 Change detection:** Local folders use `watchdog` (inotify). **Drive folders are polled** by comparing modification times (e.g. from `rclone lsjson`), because inotify doesn't report remote changes on a FUSE mount.
+* **FR-3.6 No Drive MCP in v1:** Read and search go through the rclone mount. Writing to Drive is Tier 3.
+
+### FR-4: Deterministic OS & KDE Plasma 6 Control
+
+* **FR-4.1 App launch:** Index `.desktop` entries in `/usr/share/applications` and `~/.local/share/applications`. Launch apps detached from the daemon with `systemd-run --user --scope gtk-launch <app_id>`.
+* **FR-4.2 Typed system tools** (no unrestricted shell):
+  * **Audio:** `wpctl` (set or step volume, toggle mute, switch output)
+  * **Display:** `qdbus6 org.kde.ScreenBrightness` / `kscreen-doctor` (brightness per monitor or for all), Night Color through `kglobalaccel`, `plasma-apply-colorscheme` (BreezeDark / BreezeLight)
+  * **Connectivity & media:** `nmcli`, `bluetoothctl`, `playerctl`
+  * **Power:** `loginctl lock-session`, `systemctl suspend`
+* **FR-4.3 Three safety tiers**, enforced in code and not by the prompt:
+  * **Tier 1 `READ_ONLY`:** runs silently (status queries, searches, reading files).
+  * **Tier 2 `SAFE_MUTATE`:** runs, then shows a toast via `notify-send` (volume, brightness, theme, launching apps).
+  * **Tier 3 `PRIVILEGED`:** blocked until the user approves it. Implemented with Pydantic AI's `requires_approval=True`, which pauses the run, shows the approval card (FR-1.7), and resumes with the decision. Covers deleting or changing files, arbitrary shell commands, writes to Drive, and suspend. When the chat window isn't involved (voice), the approval falls back to a `kdialog --yesno` dialog.
+
+### FR-5: Voice Interface (final milestone, M5)
+
+* **FR-5.1 Wake word:** `openWakeWord` on the CPU, listening to 16 kHz mono PipeWire audio. Muted while text-to-speech is playing.
+* **FR-5.2 Push-to-talk:** Hold-to-talk through a KDE global shortcut, using the press and release signals of `kglobalaccel` over D-Bus (to be verified on Plasma 6). **Not evdev**: the user isn't in the `input` group, and that group can read every keystroke.
+* **FR-5.3 End of speech and transcription:** Silero VAD on the CPU (about 1.0 s of trailing silence). Transcription candidates are **Parakeet TDT 0.6B (ONNX, CPU)** and `faster-whisper` (`small.en`, int8). Benchmark both on the user's own voice, then pick one.
+* **FR-5.4 Spoken replies:** Streamed sentence by sentence into `kokoro-onnx` on the CPU and played through PipeWire. Push-to-talk can interrupt playback.
+* **FR-5.5 Sessions:** Voice turns expire after 5–10 minutes of inactivity. Transcripts appear in the chat window.
+
+### FR-6: Web Search
+
+* **FR-6.1 Default: SearXNG.** A function tool queries the local SearXNG instance (`127.0.0.1:8888`) and returns the top results (title, URL, snippet), capped at about 8. It costs nothing.
+* **FR-6.2 Deep mode: Claude's built-in web search and web fetch tools**, with `max_uses` capped per turn. Claude's web search is billed per search on top of tokens, so it's kept for Deep mode.
+
+---
+
+## 4. Non-Functional Requirements
+
+| Category | Target |
+| --- | --- |
+| **Chat window** | Opens in **< 150 ms** (process already running). First streamed token in about 1–2 s on Quick. |
+| **Circle-to-search** | Region picker opens in < 300 ms. Answer with web results in about 3–5 s. |
+| **Voice (M5)** | About 1.5–2.5 s from end of speech to the first spoken word. |
+| **Resources** | Idle CPU < 3%. **No VRAM** in M0–M4. RAM < 1.2 GB for the daemon, UI and `kortex-postgres` together (voice adds its models in M5). |
+| **Reliability** | Everything runs under `systemd --user` with `Restart=on-failure`. If Postgres is unavailable, the daemon keeps working: `fd`/`rg`/OS tools still run, while chat history and index search are disabled. |
+| **Privacy** | API calls use the Anthropic API under commercial terms. All local state lives in `kortex-postgres` and `~/.local/share/kortex/`. Nothing is exposed beyond `127.0.0.1`. |
+| **Secrets** | `kortex/.env*` files are mode 600 and ignored by git (the existing `.env.*` rule in `.gitignore`). |
+
+---
+
+## 5. System Architecture & Tech Stack
+
+### 5.1 High-Level Data Flow
+
+```text
+[Inputs]
+  ├─ Shortcut (TBD) ─► Chat window (PySide6 + QML, layer-shell) ───┐
+  ├─ Shortcut (TBD) ─► spectacle -r ─► image + prompt in chat ─────┤
+  └─ (M5) PipeWire mic ─► openWakeWord / KDE PTT ─► VAD ─► STT ────┤
+                                                                   ▼
+                                                     [Kortex daemon: FastAPI, 127.0.0.1]
+                                                       ├─ Fast path: pattern-matched OS commands (0 tokens)
+                                                       ├─ Router: Quick / Normal / Deep → model + effort
+                                                       ├─ Pydantic AI agent (Anthropic provider)
+                                                       │    ├─ Claude Haiku 5.5  (Quick, Normal)
+                                                       │    └─ Claude Sonnet 5.5 (Deep)
+                                                       ├─ Safety tiers (auto / notify-send / approval)
+                                                       ├─ Spend meter (per-request usage → Postgres)
+                                                       └─ Tools
+                                                            ├─ KDE / PipeWire / NM / power (typed)
+                                                            ├─ fd / rg / read_file_chunk (capped)
+                                                            ├─ Index search (pgvector + tsvector, RRF)
+                                                            └─ Web: SearXNG (default) / Claude web search (Deep)
+                                                                   │
+[Outputs] ◄── Chat window (streamed Markdown, approval cards) / notify-send / (M5) Kokoro TTS
+```
+
+### 5.2 Components
+
+| Subsystem | Choice | Runs on | Notes |
+| --- | --- | --- | --- |
+| **Agent framework** | Pydantic AI (`pydantic-ai-slim[anthropic]`, 2.81 at time of writing) | CPU | §5.3 |
+| **Models** | Claude Haiku 5.5 (`claude-haiku-5-5`), Claude Sonnet 5.5 (`claude-sonnet-5-5`) | Claude API | §5.4 |
+| **Daemon API** | FastAPI + SSE on `127.0.0.1:8765` | CPU | |
+| **Chat UI** | **System** PySide6 (`pyside6` 6.12 from the repos) + QML, `org.kde.layershell` (layer-shell-qt 6.8), Kirigami | CPU | §5.5 |
+| **Database** | `kortex-postgres` Quadlet: `pgvector/pgvector` Postgres 18 (pinned tag) | CPU | §5.6 |
+| **Text extraction** | `markitdown` | CPU | Replaces pymupdf |
+| **Embeddings** | `fastembed` (`BAAI/bge-small-en-v1.5`) | CPU (on demand) | About 130 MB RAM while indexing |
+| **Web search** | SearXNG (existing), Claude web search/fetch (Deep) | Local / API | FR-6 |
+| **Screen capture** | Spectacle region mode | CPU | |
+| **Voice (M5)** | openWakeWord, Silero VAD, Parakeet TDT or faster-whisper, kokoro-onnx | CPU | FR-5 |
+| **Packaging** | `uv`, Python 3.14 (matches the system Python, which the UI needs for the system PySide6) | | |
+
+### 5.3 Why Pydantic AI (and not Google ADK)
+
+Assessed by reading the installed source of each candidate (google-adk 2.16.1, pydantic-ai-slim 2.81.0, claude-agent-sdk 0.2.193). Each claim needs a live check in M1.
+
+* **Pydantic AI covers Claude fully:** `anthropic_effort`, `anthropic_task_budget`, prompt caching for tools, instructions and messages (5-minute or 1-hour), `anthropic_context_management` (clearing old tool results), compaction, beta-flag passthrough, and Claude's built-in web search, web fetch and tool search. Tools marked **`requires_approval=True`** pause the run for human approval, which implements Tier 3 directly.
+* **Google ADK was rejected.** Its Claude adapter converts only function tools, so Claude's built-in web search and fetch can't be used. It passes no beta features (context editing, task budgets, refusal fallbacks). It maps `thinking_budget=0` to `disabled` and function-calling mode `ANY` to a forced tool call, and Sonnet 5.5 rejects both with a 400. Its live voice mode works only with Gemini.
+* **Claude Agent SDK was rejected:** a 292 MB package that runs a bundled Claude Code CLI process per session, with coding-oriented built-in tools and session storage in its own files.
+* **LangGraph was rejected:** an extra abstraction layer that lags on new Anthropic parameters.
+* **Managed Agents was rejected:** the agent loop runs in the cloud while every tool has to run on this desktop.
+* **What we build ourselves:** a Postgres-backed conversation store (Pydantic AI ships only an in-memory one), the Quick/Normal/Deep router, and the spend meter.
+* **Exit route:** tools are plain Python functions, so moving to the plain Anthropic SDK is cheap if Pydantic AI gets in the way.
+
+### 5.4 Model & Effort Modes
+
+| Mode | Model | Effort | Typical use |
+| --- | --- | --- | --- |
+| **Quick** (default) | Haiku 5.5 | `low` | OS commands, short questions, circle-to-search |
+| **Normal** | Haiku 5.5 | `medium` | File Q&A, summaries, multi-step but routine |
+| **Deep** | Sonnet 5.5 | `high` | Long synthesis, hard reasoning, Claude web search |
+
+* Thinking stays adaptive and is controlled only through `effort`. Never send `thinking: disabled` (Sonnet 5.5 rejects it) and never force a tool call with `tool_choice` `any`/`tool` (Sonnet 5.5 rejects that too).
+* Switching mode mid-chat means the next turn pays full input price, because the prompt cache is per model and changing effort invalidates it.
+* Haiku 5.5 prices apply to prompts up to 100K tokens. Above that it costs $0.50/$2.50 per 1M, so the tool caps in §7.2 also keep prompts in the cheap band.
+
+### 5.5 Chat Window Implementation
+
+* **The window is a layer-shell surface** created through the `org.kde.layershell` QML module (installed with `layer-shell-qt`):
+  * anchored `AnchorBottom | AnchorRight` with margins, and `wantsToBeOnActiveScreen: true`;
+  * keyboard interactivity `OnDemand`;
+  * fullscreen by anchoring all four edges.
+  * It has no taskbar or Alt+Tab entry.
+* **Must use the system PySide6.** The pip wheel bundles its own Qt and can't load KDE's QML modules. The UI runs from a venv created with `--system-site-packages`; the daemon can use a normal `uv` venv.
+* **Spike first (M1):** confirm that KWin tells a layer-shell surface when it loses focus, so it can hide (FR-1.3). **Fallback:** a normal window with a KWin window rule (position, keep above, skip taskbar).
+* **Rendering:** QML's built-in Markdown text. No syntax highlighting in code blocks in v1.
+* The UI is a separate process that talks to the daemon over HTTP and SSE.
+
+### 5.6 Kortex Postgres
+
+* **Quadlet:** `kortex/quadlets/kortex-postgres.container`, image `pgvector/pgvector` Postgres 18 (pinned tag).
+* **Network:** `Network=host` with `listen_addresses=127.0.0.1` and `port=5433`. Trove's Postgres already uses 5432. Check with `ss -ltnp` after any image bump that it shows only `127.0.0.1:5433`.
+* **Data:** `~/.local/share/kortex/postgres`, created with copy-on-write turned off (`chattr +C`) before first start, as the Open WebUI setup did.
+* **Credentials:** `kortex/.env.postgres`, mode 600.
+* **Memory:** small `shared_buffers` (e.g. 64 MB). Starts on boot (`[Install] WantedBy=default.target`).
+* **Schema** (migrations under `kortex/db/`): `CREATE EXTENSION vector`, plus tables for conversations, messages (Pydantic AI message history serialized as JSON), spend log, document chunks (`embedding vector(384)`, `tsv tsvector`, path, mtime, chunk index) and indexer state.
+
+### 5.7 Repository Layout
+
+```text
+kortex/
+├── README.md
+├── pyproject.toml              # uv; daemon dependencies
+├── .env.example                # documents every .env.* file
+├── daemon/
+│   ├── app.py                  # FastAPI: /chat, /query, /approve, /health
+│   ├── agent.py                # Pydantic AI agent, mode router, fast path
+│   ├── store.py                # Postgres conversation store + spend log
+│   └── safety.py               # tier definitions, notify-send
+├── tools/
+│   ├── kde_os.py               # typed KDE / PipeWire / NM / power / app launch
+│   ├── files.py                # fd, rg, read_file_chunk, index search (RRF)
+│   └── web.py                  # SearXNG tool
+├── indexer/
+│   └── indexer.py              # watchdog (local) + polling (Drive) → Postgres
+├── ui/                         # runs on system PySide6
+│   ├── main.py
+│   ├── qml/ChatWindow.qml
+│   └── capture.py              # spectacle region capture → chat
+├── voice/                      # M5
+├── db/
+│   ├── init/                   # first-boot SQL: CREATE EXTENSION vector
+│   └── migrations/
+├── searxng/settings.yml        # moved from cortex/, unchanged
+├── quadlets/
+│   ├── searxng.container       # unchanged unit name; Trove depends on it
+│   └── kortex-postgres.container
+├── systemd/
+│   ├── kortex.service
+│   ├── kortex-ui.service
+│   └── kortex-indexer.service
+└── scripts/
+    └── install.sh              # Quadlets + units, rerunnable, no sudo
+```
+
+---
+
+## 6. Local API Contracts
+
+The daemon binds to `127.0.0.1:8765`.
+
+| Endpoint | Method | Purpose |
+| --- | --- | --- |
+| `/chat` | `GET` / `POST` / `DELETE` | List chats, start a new chat, delete a chat |
+| `/query` | `POST` | `chat_id`, `text`, optional `image_path`, `mode` (`quick`/`normal`/`deep`). Streams SSE events: tokens, tool activity, approval requests, usage and cost. |
+| `/approve` | `POST` | `chat_id`, `tool_call_id`, `approved` (bool). Resumes a paused Tier 3 run. |
+| `/health` | `GET` | Postgres status, index stats, Drive mount status, today's spend |
+| `/voice/*` | `POST` | (M5) toggle recording, mute wake word |
+
+---
+
+## 7. Cost Projections & Guardrails
+
+### 7.1 Estimated Monthly Spend
+
+Prices (Anthropic first-party API, December 2026): **Haiku 5.5 $0.10 / $0.50** per 1M input/output tokens (prompts ≤ 100K); **Sonnet 5.5 $2.00 / $10.00** (cache reads $0.10). SearXNG is free. Claude web search (Deep only) adds a per-search fee that isn't included below.
+
+Assumptions per turn:
+
+* **Quick turn:** about 3K input, 300 output → **~$0.0005**
+* **Circle-to-search:** about 10K input including image and search results, 500 output → **~$0.0013**
+* **Deep turn:** about 30K input across the tool loop, 3K output including thinking → **~$0.09**
+
+| Usage tier | Daily mix | Est. monthly (USD) | Est. monthly (INR)* |
+| --- | --- | --- | --- |
+| **Light** | 20 quick + 8 circle + 2 deep | **~$6** | ~₹560 |
+| **Moderate** | 50 quick + 20 circle + 8 deep | **~$23** | ~₹2,140 |
+| **Heavy** | 90 quick + 35 circle + 25 deep | **~$70** | ~₹6,510 |
+
+\*At about ₹93/USD, excluding card FX fees and GST. **Deep turns are over 90% of the bill.** Without Deep mode, even heavy use stays under about $3/month.
+
+### 7.2 Guardrails (enforced in code)
+
+1. **Fast path:** common OS commands ("volume 40", "dark mode", "open firefox") are matched by pattern and run directly, using zero tokens.
+2. **Capped tools:** `fd` returns ≤ 20 paths with size and modification time. `rg` returns ≤ 30 matches at ≤ 200 characters per line. `read_file_chunk` returns ≤ 3K tokens per call. Index search returns the top 5 chunks. SearXNG returns ≤ 8 results. No tool can return a whole directory or file.
+3. **Tools by route:** each request gets only the tool groups it needs, because tool definitions are re-sent on every call.
+4. **Loop caps:** ≤ 6 tool calls per turn, then ask the user before continuing. Deep turns also set a `task_budget`.
+5. **Context hygiene:** clear old tool results from history (`anthropic_context_management`), so content read in turn 2 isn't paid for again in turns 3–10.
+6. **Prompt caching:** the system prompt and tool definitions are fixed and placed first, with no timestamps or IDs in that cached part.
+7. **Deep is explicit:** only the user's toggle selects it. There is no automatic upgrade to Sonnet on failure.
+8. **Spend meter:** `usage` from every response is logged to Postgres and shown per chat and per day. **Deep mode is refused past a daily cap** (configurable, default $1/day).
+9. **Session expiry:** one-shot and voice turns expire after 5–10 minutes of inactivity. Chats persist until the user starts a new one.
+10. **Provider alert:** a budget alert in the Anthropic Console as a backstop.
+
+---
+
+## 8. Implementation Roadmap
+
+Tasks are done one at a time, with approval between them (see `.claude/CLAUDE.md`).
+
+| Milestone | Scope | Exit criteria |
+| --- | --- | --- |
+| **M0: Cleanup & foundation** | Rename `cortex/` → `kortex/` and keep SearXNG (unit name unchanged). Remove Ollama, Open WebUI, modelfiles, bench and serve scripts, and the tailscale serve on 8443. Update CONTEXT-MAP, Trove and Beszel docs. Add the `kortex-postgres` Quadlet with pgvector and the `uv` project skeleton. | SearXNG still serves Trove. `kortex-postgres` listens only on `127.0.0.1:5433` with `vector` installed. Ollama and Open WebUI are fully removed (disk space recovered). |
+| **M1: Core daemon, chat window, KDE control** | Spike: Pydantic AI + Haiku 5.5 (effort, caching, one approval tool, image input). Spike: layer-shell window focus behaviour. Then the FastAPI daemon, mode router, fast path, Postgres conversation store, spend meter, `tools/kde_os.py`, safety tiers, and the chat window. Shortcut: **ask the user**. | Typing *"set brightness to 40%, enable dark mode, and open Firefox"* in the chat window does all three with `notify-send` feedback. A Tier 3 action shows an approval card. The window docks bottom-right, hides on focus loss and can go fullscreen. |
+| **M2: Circle-to-search** | Spectacle region capture → chat window; SearXNG tool; Claude web search in Deep mode. Shortcut: **ask the user**. | Selecting an on-screen error message returns a web-sourced explanation in the chat window within about 3–5 s on Quick. |
+| **M3: Local files & Drive** | `fd`/`rg`/`read_file_chunk` with caps; indexer (watchdog for local folders, polling for Drive) → pgvector + tsvector; RRF search. | Kortex finds and summarizes a specific local PDF and a specific Drive document without loading whole files into context. |
+| **M4: systemd, tray & hardening** | User units for daemon, UI and indexer; tray icon (status, mode, today's spend); daily cap; console budget alert; behaviour when Postgres is down. | Everything starts on Plasma login, survives restarts, and degrades cleanly when Postgres is down. |
+| **M5: Voice** | Benchmark Parakeet vs faster-whisper; openWakeWord, VAD, KDE push-to-talk over D-Bus, kokoro-onnx streaming. Shortcut: **ask the user**. | Wake word and push-to-talk both work; first spoken word in about 2.5 s or less; no VRAM, or ≤ 1 GB if the GPU is used. |
+
+---
+
+## 9. Out of Scope (v1)
+
+* Any local LLM inference (Ollama and Open WebUI are removed in M0).
+* Gemini or any non-Claude model.
+* Google Drive MCP and editing native Google Docs/Sheets.
+* Autonomous pixel-coordinate GUI control (`ydotool`, vision-driven mouse).
+* Multi-user support or any exposure beyond `127.0.0.1` (no tailscale serve for Kortex).
+
+---
+
+## 10. Open Questions
+
+* **Shortcuts:** chat toggle (M1), region search (M2), push-to-talk and wake-word mute (M5). Asked at each milestone.
+* **Search scope:** which `~/gdrive` folders to index (M3).
+* **Daily Deep cap:** the default is $1/day; confirm in M4.

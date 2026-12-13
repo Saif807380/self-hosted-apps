@@ -1,0 +1,112 @@
+# kortex
+
+A personal AI assistant for this KDE Plasma desktop: a floating chat window,
+screen-region search, local file and Google Drive search, typed KDE system
+control and, last, voice. It runs on Claude models through Pydantic AI. No
+models run locally.
+
+The plan, decisions and milestones are in
+[`plans/personal-assistant.md`](../plans/personal-assistant.md).
+
+**Status: M0 (foundation).** The assistant itself isn't built yet. What runs
+today are the two services it depends on.
+
+> This directory used to be `cortex` — Ollama + Open WebUI + SearXNG. The local
+> models and Open WebUI were removed on 2026-12-13; SearXNG stayed, because
+> Trove depends on it. `plans/local-ai-stack.md` is the history.
+
+---
+
+## What runs here
+
+| Service | Address | Starts on boot | Used by |
+|---|---|---|---|
+| `searxng.service` | `http://127.0.0.1:8888` | yes | Trove's worker (game reviews), Kortex's default web search |
+| `kortex-postgres.service` | `127.0.0.1:5433`, db `kortex` | yes | Kortex: conversations, spend log, file index (pgvector) |
+
+Both are rootless podman containers managed by systemd as user services (Quadlets).
+Both bind to loopback only and are not published on the tailnet.
+
+Kortex's Postgres is **separate from Trove's** (`infra_postgres_1` on 5432) on
+purpose: neither app's restarts, upgrades or backups touch the other.
+
+---
+
+## Install / change configuration
+
+```bash
+kortex/scripts/install.sh                         # copies units, renders settings, sets +C
+systemctl --user restart searxng kortex-postgres
+```
+
+The installed units under `~/.config/containers/systemd/` are **copies**.
+Editing them directly works until the next install, which overwrites them.
+
+`systemctl --user enable/disable` **does not work** on these units — Quadlet
+units are generated into `/run` and systemd refuses to enable a generated unit.
+Autostart is the `[Install]` section inside each `.container` file.
+
+### Secrets
+
+One file per container, both gitignored and mode 600. See `.env.example`.
+
+| File | Holds |
+|---|---|
+| `kortex/.env.searxng` | `SEARXNG_SECRET` |
+| `kortex/.env.postgres` | `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` — read **once**, on first boot |
+
+### Connecting to the database
+
+```bash
+podman exec -it kortex-postgres psql -U kortex -d kortex
+```
+
+`kortex/db/init/` runs only on the first boot of an empty data directory (it
+creates the `vector` extension). Schema changes go in `kortex/db/migrations/`.
+
+Data lives in `~/.local/share/kortex/postgres` (copy-on-write off, set by
+`install.sh` before first start). Deleting that directory resets the database
+completely, including the password from `.env.postgres` being applied again.
+
+---
+
+## Troubleshooting
+
+### SearXNG returns nothing to a client
+
+```bash
+curl -s "http://127.0.0.1:8888/search?q=test&format=json" | head -c 200
+```
+
+Empty or an error usually means `formats: [html, json]` didn't survive in
+`searxng/settings.yml`. JSON output is off in stock SearXNG, and every client
+here speaks only JSON.
+
+### Something is listening beyond loopback
+
+```bash
+ss -ltnp | grep -E ':(8888|5433)\b'    # both must show 127.0.0.1 only
+```
+
+Both containers use host networking, so the bind address is the container's own
+setting: `GRANIAN_HOST` for SearXNG (not `SEARXNG_BIND_ADDRESS`, which this image
+ignores) and `listen_addresses` for Postgres. Re-check after any image bump.
+
+---
+
+## Layout
+
+```
+kortex/
+├── quadlets/
+│   ├── searxng.container           SearXNG (Trove depends on it)
+│   └── kortex-postgres.container   Postgres 18 + pgvector on :5433
+├── searxng/settings.yml            template, @SEARXNG_SECRET@ placeholder
+├── db/
+│   ├── init/                       first-boot SQL (extensions)
+│   └── migrations/                 schema, applied by the daemon (M1+)
+├── scripts/install.sh              installs units, renders settings, sets +C
+├── .env.example                    documents every .env.* file
+├── .env.searxng                    gitignored, mode 600
+└── .env.postgres                   gitignored, mode 600
+```

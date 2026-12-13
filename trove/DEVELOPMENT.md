@@ -129,7 +129,7 @@ then asks Claude Sonnet 5.5 (`internal/llm`) for a ranked verdict, about
 relinked; anti-cheat that blocks Linux always rules the PC out.
 
 Web search goes through SearXNG (`SEARXNG_URL`, default
-`http://127.0.0.1:8888`, cortex's `searxng.service`). While it's down,
+`http://127.0.0.1:8888`, kortex's `searxng.service`). While it's down,
 verdicts are made without it and marked incomplete, then redone once it's
 reachable (checked every 6 hours). Steam's review endpoint redirects
 requests from this machine, so review sentiment comes from the web search.
