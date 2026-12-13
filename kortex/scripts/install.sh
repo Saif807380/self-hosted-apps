@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Install the kortex Quadlets (SearXNG, Postgres) into the user systemd manager.
+# Install kortex into the user systemd manager: the Quadlets (SearXNG, Postgres),
+# then the daemon and chat window services, which start with the Plasma session.
 #
 # Copies rather than symlinks: the Quadlet generator runs early in the user
 # manager's startup, and a symlink into a home directory that isn't mounted yet
@@ -15,13 +16,13 @@ DATA_ROOT="$HOME/.local/share/kortex"
 PG_DATA="$DATA_ROOT/postgres"
 SEARXNG_RUNTIME="$DATA_ROOT/searxng"
 
-for name in .env.searxng .env.postgres; do
+for name in .env.searxng .env.postgres .env.kortex; do
   f="$KORTEX/$name"
   if [[ ! -f "$f" ]]; then
     echo "kortex/$name is missing. See kortex/.env.example for what goes in it." >&2
     exit 1
   fi
-  # The Quadlets hand these to podman as --env-file. Any mode wider than 600
+  # The Quadlets and services read these as env files. Any mode wider than 600
   # means every user on the box can read the secrets in them.
   mode=$(stat -c '%a' "$f")
   if [[ "$mode" != "600" ]]; then
@@ -72,15 +73,36 @@ for unit in "$KORTEX"/quadlets/*.container; do
   echo "Installed $(basename "$unit")"
 done
 
+# The daemon runs from the project's venv, exactly as locked.
+(cd "$KORTEX" && uv sync --frozen --quiet)
+echo "Synced the venv from uv.lock"
+
+# The daemon and chat window services, with this checkout's path filled in.
+UNIT_DIR="$HOME/.config/systemd/user"
+mkdir -p "$UNIT_DIR"
+for unit in "$KORTEX"/systemd/*.service; do
+  sed "s|@KORTEX@|$KORTEX|g" "$unit" > "$UNIT_DIR/$(basename "$unit")"
+  chmod 644 "$UNIT_DIR/$(basename "$unit")"
+  echo "Installed $(basename "$unit")"
+done
+
+# Circle-to-search (Meta+Shift+A) captures as soon as the mouse is released,
+# instead of waiting for an Accept click. A Spectacle-wide setting (PRD FR-2.1).
+kwriteconfig6 --file spectaclerc --group General --key useReleaseToCapture --type bool true
+echo "Set Spectacle to capture on release"
+
 systemctl --user daemon-reload
+systemctl --user enable kortex.service kortex-ui.service
 
 echo
-echo "Generated units:"
-systemctl --user list-unit-files 'searxng.service' 'kortex-postgres.service' --no-pager 2>/dev/null || true
+echo "Units:"
+systemctl --user list-unit-files 'searxng.service' 'kortex-postgres.service' 'kortex.service' 'kortex-ui.service' \
+  --no-pager 2>/dev/null || true
 
 cat <<'NEXT'
 
-Next:
-  systemctl --user restart searxng kortex-postgres
-  systemctl --user status searxng kortex-postgres
+Next (the services also start by themselves at the next Plasma login):
+  systemctl --user restart searxng kortex-postgres kortex kortex-ui
+  systemctl --user status kortex kortex-ui
+  journalctl --user -u kortex -f
 NEXT

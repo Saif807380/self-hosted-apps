@@ -9,12 +9,16 @@ import asyncio
 import logging
 from pathlib import Path
 
-from psycopg_pool import AsyncConnectionPool
+import psycopg
+from psycopg_pool import AsyncConnectionPool, PoolTimeout
 
 log = logging.getLogger(__name__)
 
 # How long a request waits for a connection before the database counts as down.
 CONNECT_TIMEOUT_S = 3
+# What a query raises while Postgres is down or restarting: no connection within the
+# timeout, or a connection it ended (a restart ends every open connection).
+DATABASE_DOWN = (PoolTimeout, psycopg.OperationalError)
 
 
 class Database:
@@ -25,6 +29,9 @@ class Database:
             max_size=4,
             timeout=CONNECT_TIMEOUT_S,
             kwargs={"autocommit": True, "connect_timeout": CONNECT_TIMEOUT_S},
+            # Each connection is checked as it's handed out, so one Postgres ended (a
+            # restart) is replaced instead of failing the request that got it.
+            check=AsyncConnectionPool.check_connection,
             open=False,
         )
         self._migrations_dir = migrations_dir
@@ -52,8 +59,8 @@ class Database:
             async with self.pool.connection() as conn:
                 await conn.execute("SELECT 1")
             return True
-        except Exception:
-            log.warning("database unavailable", exc_info=True)
+        except DATABASE_DOWN as exc:
+            log.warning("database unavailable: %s", exc)
             return False
 
 

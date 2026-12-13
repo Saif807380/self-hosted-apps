@@ -28,7 +28,7 @@ from pydantic_ai import RunContext, Tool
 from pydantic_ai.toolsets import FunctionToolset
 
 from daemon.agent import Deps
-from daemon.db import Database
+from daemon.db import DATABASE_DOWN, Database
 
 from .kde_os import Run, run
 
@@ -158,6 +158,8 @@ class Catalogue:
                 try:
                     await db.ready()  # migrations, if the database was down at startup
                     await refresh(db.pool)
+                except DATABASE_DOWN as exc:
+                    log.warning("catalogue refresh skipped, database unavailable: %s", exc)
                 except Exception:
                     log.warning("catalogue refresh failed: %s", refresh.__name__, exc_info=True)
             await asyncio.sleep(LOCAL_EVERY)

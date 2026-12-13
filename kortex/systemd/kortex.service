@@ -1,0 +1,25 @@
+# The Kortex daemon. Installed by scripts/install.sh, which fills in @KORTEX@.
+#
+# Tied to the Plasma session: its desktop tools need the session's D-Bus and
+# Wayland display, which Plasma imports into the user manager at login.
+[Unit]
+Description=Kortex daemon (chats, tools, file catalogue) on 127.0.0.1:8765
+Documentation=file://@KORTEX@/README.md
+PartOf=graphical-session.target
+After=graphical-session.target kortex-postgres.service searxng.service
+Wants=kortex-postgres.service searxng.service
+
+[Service]
+Type=exec
+WorkingDirectory=@KORTEX@
+EnvironmentFile=@KORTEX@/.env.kortex
+EnvironmentFile=@KORTEX@/.env.postgres
+ExecStart=@KORTEX@/.venv/bin/uvicorn daemon.app:app --host 127.0.0.1 --port 8765
+Restart=on-failure
+RestartSec=5
+# Nothing the daemon runs can gain privileges (sudo, pkexec), whatever policy.toml
+# says. Apps it opens are started by KDE in their own units, so they're unaffected.
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=graphical-session.target

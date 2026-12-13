@@ -324,3 +324,37 @@ def test_an_always_ask_command_cant_be_always_allowed(commands):
     assert ran == []
     events(decide("once"))
     assert ran == [["bash", "-c", "true"]]
+
+
+def test_without_the_database_desktop_commands_still_run_unsaved():
+    unreachable = Settings(database_url="host=127.0.0.1 port=1 dbname=x user=x", deep_daily_cap_usd=Decimal(1))
+    notified: list[str] = []
+
+    async def notify(message: str) -> None:
+        notified.append(message)
+
+    run = FakeRun()
+    app = create_app(unreachable, models=lambda mode: FunctionModel(stream_function=scripted),
+                     desktop=Desktop(run=run, app_dirs=[]), notify=notify)
+    with TestClient(app) as client:
+        stream = events(ask(client, "any-chat", "volume 40"))
+        other = ask(client, "any-chat", "hi")
+
+    assert reply_text(stream) == "Volume set to 40%"
+    assert run.changes() == ["wpctl set-volume @DEFAULT_AUDIO_SINK@ 40%"]
+    assert notified == ["Volume set to 40%"]
+    assert (other.status_code, other.json()["detail"]) == (503, "The database is unavailable.")
+
+
+def test_losing_the_database_after_startup_is_a_503_not_a_server_error(client):
+    async def gone(*args, **kwargs):
+        raise psycopg.errors.AdminShutdown("terminating connection due to administrator command")
+
+    client.app.state.store.list_conversations = gone
+    client.app.state.store.load = gone
+
+    listing = client.get("/chats")
+    asking = ask(client, new_chat(client), "hi")
+
+    assert (listing.status_code, listing.json()["detail"]) == (503, "The database is unavailable.")
+    assert asking.status_code == 503

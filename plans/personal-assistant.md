@@ -67,7 +67,7 @@ Build **Kortex**, a local-first `systemd --user` daemon that connects Claude mod
 
 ### FR-2: Screen-Region Search ("Circle to Search")
 
-* **FR-2.1 Capture:** **Meta+Shift+A** (chosen 2026-12-13; it was freed from Plasma's "Walk through activities (Reverse)") hides the chat window so it isn't in the shot, then runs Spectacle's own region picker in the background: `spectacle --region --background --nonotify --output <file>`. Escape cancels and nothing happens. Spectacle's "Accept on click-and-release" (`useReleaseToCapture=true` in `[General]` of `spectaclerc`) must be on, or Spectacle waits for an Accept click after the selection; it's a Spectacle-wide setting, so it applies to its own region captures too (set 2026-12-13; M4's setup should apply it). The window process registers the shortcut with kglobalaccel, so it can be rebound in System Settings → Shortcuts → Kortex.
+* **FR-2.1 Capture:** **Meta+Shift+A** (chosen 2026-12-13; it was freed from Plasma's "Walk through activities (Reverse)") hides the chat window so it isn't in the shot, then runs Spectacle's own region picker in the background: `spectacle --region --background --nonotify --output <file>`. Escape cancels and nothing happens. Spectacle's "Accept on click-and-release" (`useReleaseToCapture=true` in `[General]` of `spectaclerc`) must be on, or Spectacle waits for an Accept click after the selection; it's a Spectacle-wide setting, so it applies to its own region captures too (set 2026-12-13; `scripts/install.sh` applies it). The window process registers the shortcut with kglobalaccel, so it can be rebound in System Settings → Shortcuts → Kortex.
 * **FR-2.2 Ask:** The window opens with the screenshot attached as a thumbnail and the cursor in the message box, so you can ask something specific ("translate this", "why does this fail?"). Pressing `Enter` on an empty box sends *"What is this? Explain it, and search the web if that helps."* The thumbnail can be removed before sending.
 * **FR-2.3 Model:** the chat's current mode (Quick by default: Haiku 5.5 reads images), with the web search tools (FR-6).
 * **FR-2.4 Storage:** screenshots are written to `$XDG_RUNTIME_DIR/kortex` (a per-user, mode-700 folder on a tmpfs cleared at logout). Each new capture deletes the previous ones; the daemon has already read the image and stored it with the chat.
@@ -343,6 +343,20 @@ kortex/
     └── install.sh              # Quadlets + units, rerunnable, no sudo
 ```
 
+### 5.8 Services (M4)
+
+* **`kortex.service`** (the daemon) and **`kortex-ui.service`** (the chat window) are systemd user services, `WantedBy` and `PartOf` `graphical-session.target`: they start at Plasma login and stop at logout. The daemon's desktop tools need the session's D-Bus and Wayland display, which Plasma imports into the user manager; checked in the running daemon's environment.
+* The daemon runs from the venv (`.venv/bin/uvicorn`), with `.env.kortex` and `.env.postgres` as `EnvironmentFile`s, after `kortex-postgres` and `searxng`. `Restart=on-failure` (checked: killed with SIGKILL, back within 5 s).
+* **`NoNewPrivileges=yes`** on the daemon: nothing it runs can gain privileges, whatever `policy.toml` says. Apps it opens with `kstart` run in their own units, so they're unaffected.
+* **Tray icon** (`ui/tray.py`, in the chat window's process): a speech-bubble icon, or a warning icon while the daemon is down. Its tooltip and menu show the mode and today's spend (from `/health`, refreshed every minute and when the menu opens). Clicking opens or closes the chat; the menu also starts circle-to-search, switches mode, and quits the window (a clean exit, so systemd leaves it stopped until the next login).
+* **When Kortex's Postgres is down** (tested 2026-12-13 by stopping it twice):
+  * `/health` reports it; everything that needs the database answers **503 "The database is unavailable."** (the window shows that line), never a 500. Connections Postgres ended are discarded as they're handed out (`check_connection`), so a restart doesn't fail the next request.
+  * Fast-path desktop commands ("volume 40", "dark mode") still run, unsaved, after the 3 s connection timeout.
+  * The file catalogue and document extraction skip their rounds with a one-line warning and catch up afterwards.
+  * The tray shows the warning icon and "the database is unavailable" within a minute.
+  * Recovery is automatic: chats loaded again about a second after Postgres was back.
+* `scripts/install.sh` installs the Quadlets and both services (with the checkout's path filled in), runs `uv sync --frozen`, applies Spectacle's accept-on-release setting, and enables the services. It's safe to rerun.
+
 ---
 
 ## 6. Local API Contracts
@@ -391,7 +405,7 @@ Assumptions per turn:
 5. **Context hygiene:** clear old tool results from history (`anthropic_context_management`), so content read in turn 2 isn't paid for again in turns 3–10.
 6. **Prompt caching:** the system prompt and tool definitions are fixed and placed first, with no timestamps or IDs in that cached part.
 7. **Deep is explicit:** only the user's toggle selects it. There is no automatic upgrade to Sonnet on failure.
-8. **Spend meter:** `usage` from every response is logged to Postgres and shown per chat and per day. **Deep mode is refused past a daily cap** (configurable, default $1/day).
+8. **Spend meter:** `usage` from every response is logged to Postgres and shown per chat and per day. **Deep mode is refused past a daily cap** (`KORTEX_DEEP_DAILY_CAP_USD`, default **$0.50/day**, chosen 2026-12-13: about 7–10 Deep web questions).
 9. **Session expiry:** one-shot and voice turns expire after 5–10 minutes of inactivity. Chats persist until the user starts a new one.
 10. **Provider alert:** a budget alert in the Anthropic Console as a backstop.
 
@@ -407,7 +421,7 @@ Tasks are done one at a time, with approval between them (see `.claude/CLAUDE.md
 | **M1: Core daemon, chat window, KDE control** | Spike: Pydantic AI + Haiku 5.5 (effort, caching, one approval tool, image input). Spike: layer-shell window focus behaviour. Then the FastAPI daemon, mode router, fast path, Postgres conversation store, spend meter, `tools/kde_os.py`, safety tiers, the chat window, and the general command layer (FR-7). Shortcut: Meta+A. | Typing *"set brightness to 40%, enable dark mode, and open Firefox"* in the chat window does all three with `notify-send` feedback. A Tier 3 action shows an approval card. *"Always show the tab bar in Dolphin"* works with no new typed tool (recipe → `kwriteconfig6`), and after "Always allow" the same command runs again without a card. The window docks bottom-right, hides on focus loss and can go fullscreen. |
 | **M2: Circle-to-search** | Spectacle region capture → chat window, using the web search from FR-6. Shortcut: Meta+Shift+A. | Selecting an on-screen error message returns a web-sourced explanation in the chat window within about 3–5 s on Quick. |
 | **M3: Local files & Drive** | Task 1: file catalogue (local rescans + `rclone lsjson` for Drive) and `find_files` by name and metadata. Task 2: document text extraction in the background, `search_documents` and `read_document`, used only when names don't answer. | Kortex finds and summarizes a specific local PDF and a specific Drive document without loading whole files into context. |
-| **M4: systemd, tray & hardening** | User units for the daemon and UI (the catalogue runs inside the daemon); tray icon (status, mode, today's spend); daily cap; console budget alert; behaviour when Postgres is down. | Everything starts on Plasma login, survives restarts, and degrades cleanly when Postgres is down. |
+| **M4: systemd, tray & hardening** | User units for the daemon and UI (the catalogue runs inside the daemon); tray icon (status, mode, today's spend); Deep cap $0.50/day; console budget alert (set by the user); behaviour when Postgres is down (§5.8). | Everything starts on Plasma login, survives restarts, and degrades cleanly when Postgres is down. |
 | **M5: Voice** | Benchmark Parakeet vs faster-whisper; openWakeWord, VAD, KDE push-to-talk over D-Bus, kokoro-onnx streaming. Shortcut: **ask the user**. | Wake word and push-to-talk both work; first spoken word in about 2.5 s or less; no VRAM, or ≤ 1 GB if the GPU is used. |
 
 ---
@@ -425,5 +439,3 @@ Tasks are done one at a time, with approval between them (see `.claude/CLAUDE.md
 ## 10. Open Questions
 
 * **Shortcuts:** push-to-talk and wake-word mute (M5), asked then. (Chat toggle: Meta+A. Region search: Meta+Shift+A.)
-* **Search scope:** which `~/gdrive` folders to index (M3).
-* **Daily Deep cap:** the default is $1/day; confirm in M4.
