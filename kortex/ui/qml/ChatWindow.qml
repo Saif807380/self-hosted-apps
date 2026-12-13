@@ -1,5 +1,6 @@
 // The Kortex chat window: a layer-shell surface docked bottom-right on the
-// active screen, hidden when it loses focus, expandable to fullscreen.
+// active screen, expandable to fullscreen. It stays open when another window takes focus
+// (so a spoken reply can play while you work); Meta+A or Escape hides it.
 // State and daemon traffic live in Python (ui/chat.py), exposed as `chat`.
 import QtQuick
 import QtQuick.Controls
@@ -69,8 +70,6 @@ ApplicationWindow {
 
     // The approval card waiting for a decision, if any: it gets the keyboard.
     property var pendingCard: null
-
-    onActiveChanged: if (!active && visible) hide()
 
     SystemPalette { id: pal }
 

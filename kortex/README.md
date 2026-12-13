@@ -8,11 +8,15 @@ models run locally.
 The plan, decisions and milestones are in
 [`plans/personal-assistant.md`](../plans/personal-assistant.md).
 
-**Status: M1–M5 done (2026-12-13; wake word deferred).** The daemon (chats,
+**Status: M1–M6 done (2026-12-13; wake word deferred).** The daemon (chats,
 desktop tools, commands and recipes, web search, file and document search,
 approvals, spend log) and the chat window (**Meta+A**, circle-to-search
 **Meta+Shift+A**) run as systemd user services that start with the Plasma
 session. Push-to-talk (**Meta+S**) asks by voice and reads the reply aloud.
+It also answers from Trove (games, deals, books; adds to the wishlist),
+Streamcloud (finds and requests films and series through Seerr, with your
+approval, and follows downloads) and Beszel (how the machine and each app are
+doing).
 
 > This directory used to be `cortex` — Ollama + Open WebUI + SearXNG. The local
 > models and Open WebUI were removed on 2026-12-13; SearXNG stayed, because

@@ -58,7 +58,7 @@ Build **Kortex**, a local-first `systemd --user` daemon that connects Claude mod
 
 * **FR-1.1 Toggle:** **Meta+A** shows and hides the chat window (chosen 2026-12-13). The window process registers it with kglobalaccel, so it appears in System Settings → Shortcuts → Kortex and can be rebound there.
 * **FR-1.2 Placement:** Docked to the **bottom-right corner of the active screen** with a margin. Compact by default (about 420×600 px logical).
-* **FR-1.3 Dismissal:** The window **hides when it loses focus**. The conversation is kept and reappears on the next toggle.
+* **FR-1.3 Dismissal:** Meta+A or Escape hides the window; the conversation is kept and reappears on the next toggle. It **stays open when another window takes focus** (changed 2026-12-13: hiding on focus loss meant you couldn't work in another window while a reply was read aloud). Keyboard focus is on demand, so clicking elsewhere still moves the keyboard there.
 * **FR-1.4 Fullscreen:** A control expands the window to fill the active screen and back.
 * **FR-1.5 Conversation:** Multi-turn chat with streamed Markdown replies. History persists in Postgres until the user starts a new chat. Earlier chats can be reopened.
 * **FR-1.6 Mode toggle (Quick / Normal / Deep):** One three-step control in the window header (see §5.4). It sticks per chat and resets to Quick on a new chat. The running cost of the chat is shown beside it.
@@ -203,7 +203,19 @@ Kortex answers questions about the user's other self-hosted apps through built-i
   * `system_status(app?)`: uptime, CPU and load, memory and swap, disk, temperatures (CPU package, GPU, SSD), network and battery; then each app's containers and systemd services, heaviest first, with how many are running ("Streamcloud (12 running)"), anything stopped or failed marked, and any Beszel alert firing. Containers belong to apps by name (`compose_*` Streamcloud, `infra_*` Trove, `kortex-*` Kortex); the Streamcloud services (Jellyfin, the *arrs, the VPN) by name too.
   * `system_history(hours)`: averages and peaks, with the time of each, for CPU, memory, CPU temperature and network, plus disk at the start, now, and its lowest and highest; and the five heaviest containers by average CPU and by memory. It reads the finest resolution that covers the period (Beszel keeps 1-minute readings for an hour, 10-minute for 12 hours, 20-minute for a day, 2-hour for a week, 8-hour for a month). Peaks of CPU, memory and network are true maxima, but temperatures are averaged, so a longer period also reports the past hour's hottest per-minute reading.
   * **Measured live (Quick, 2026-12-13):** "What's using the most memory?" ($0.0014): Jellyfin at about 700 MB, and it noted the containers and services account for little of the 11.5 GB in use, with swap at 7.9 GB. "Is everything in Streamcloud running?" ($0.0003): all 12. "How hot did the CPU get today?" ($0.0004): 63 °C in the 20-minute averages but 92 °C in one minute of the past hour (during a test run); before the per-minute reading was added it reported only 63 °C. "How much has disk usage grown this week?" ($0.0004): +2 GB overall, but a 15 GB climb from 195 GB in about four hours today; before the start, low and high were given with times, it merged those into a contradictory answer.
-* **FR-8.4 Tool count.** With M6 the agent has 41 tools (Trove 6, Streamcloud 3, Beszel 2). Tool definitions are re-sent on every request (cached), so once M6 is done, measure whether routing tool groups per request or Pydantic AI's deferred tool loading lowers cost without hurting answers.
+* **FR-8.4 Tool count: all 41 tools stay loaded (measured 2026-12-13).** With M6 the agent has 41 tools (Trove 6, Streamcloud 3, Beszel 2), about 6,300 tokens of definitions, sent (cached) with every request. Pydantic AI's `ToolSearch` can defer tools behind Claude's native tool search (Haiku 5.5 and Sonnet 5.5 both support it), so 12 read-only questions covering every tool group were run twice in Quick mode in three setups, each in a fresh chat:
+
+  | | All loaded | Connectors deferred | All deferred |
+  | --- | --- | --- | --- |
+  | Right tool | **24/24** | 24/24 | 22/24 |
+  | Per question, warm cache | **$0.00034** | $0.00050 | $0.00046 |
+  | A turn with a cold cache | $0.0011 | $0.0008 | **$0.0003** |
+  | Average time | **2.3 s** | 2.4 s | 2.7 s |
+
+  * Deferring adds a search step, which roughly doubled the cost of connector questions on a warm cache; it only wins on a cold one. With everything deferred, "How do I show hidden files in Dolphin?" was answered from the model's own knowledge without the recipe, both times.
+  * In Quick and Normal the differences are well under $1 a month either way, and all-loaded is the most accurate and fastest. Deep could save at most about $0.016 per cold turn (Sonnet writing the tool definitions to the cache), against an extra Sonnet round per search; at a few Deep turns a week that's cents, so it wasn't measured and doesn't justify a mode-specific setup or the accuracy risk.
+  * Revisit if Deep use grows a lot or the tool count roughly doubles. The setup to rerun: build the daemon's toolsets, wrap the ones to defer with `.defer_loading()`, and run the same questions per variant with `agent.run`.
+
 
 ---
 
@@ -314,7 +326,7 @@ Gotchas found in the spike:
 * **Must use the system PySide6.** The pip wheel bundles its own Qt and can't load KDE's QML modules. The UI runs from a venv created with `--system-site-packages`; the daemon can use a normal `uv` venv.
 * **Confirmed (M1 spike, 2026-12-13):**
   * The window docks bottom-right above the panel and gets keyboard focus on show.
-  * KWin reports focus loss when the user clicks another window, and the window hides.
+  * KWin reports focus loss when the user clicks another window (the window used to hide then; see FR-1.3).
   * Fullscreen works by switching anchors to all four edges and the layer to `LayerOverlay`.
   * A signal-driven toggle hides and shows it repeatedly.
   * The KWin-rule fallback isn't needed.
@@ -460,12 +472,12 @@ Tasks are done one at a time, with approval between them (see `.claude/CLAUDE.md
 | Milestone | Scope | Exit criteria |
 | --- | --- | --- |
 | **M0: Cleanup & foundation** | Rename `cortex/` → `kortex/` and keep SearXNG (unit name unchanged). Remove Ollama, Open WebUI, modelfiles, bench and serve scripts, and the tailscale serve on 8443. Update CONTEXT-MAP, Trove and Beszel docs. Add the `kortex-postgres` Quadlet with pgvector and the `uv` project skeleton. | SearXNG still serves Trove. `kortex-postgres` listens only on `127.0.0.1:5433` with `vector` installed. Ollama and Open WebUI are fully removed (disk space recovered). |
-| **M1: Core daemon, chat window, KDE control** | Spike: Pydantic AI + Haiku 5.5 (effort, caching, one approval tool, image input). Spike: layer-shell window focus behaviour. Then the FastAPI daemon, mode router, fast path, Postgres conversation store, spend meter, `tools/kde_os.py`, safety tiers, the chat window, and the general command layer (FR-7). Shortcut: Meta+A. | Typing *"set brightness to 40%, enable dark mode, and open Firefox"* in the chat window does all three with `notify-send` feedback. A Tier 3 action shows an approval card. *"Always show the tab bar in Dolphin"* works with no new typed tool (recipe → `kwriteconfig6`), and after "Always allow" the same command runs again without a card. The window docks bottom-right, hides on focus loss and can go fullscreen. |
+| **M1: Core daemon, chat window, KDE control** | Spike: Pydantic AI + Haiku 5.5 (effort, caching, one approval tool, image input). Spike: layer-shell window focus behaviour. Then the FastAPI daemon, mode router, fast path, Postgres conversation store, spend meter, `tools/kde_os.py`, safety tiers, the chat window, and the general command layer (FR-7). Shortcut: Meta+A. | Typing *"set brightness to 40%, enable dark mode, and open Firefox"* in the chat window does all three with `notify-send` feedback. A Tier 3 action shows an approval card. *"Always show the tab bar in Dolphin"* works with no new typed tool (recipe → `kwriteconfig6`), and after "Always allow" the same command runs again without a card. The window docks bottom-right, hides on focus loss (later dropped, FR-1.3) and can go fullscreen. |
 | **M2: Circle-to-search** | Spectacle region capture → chat window, using the web search from FR-6. Shortcut: Meta+Shift+A. | Selecting an on-screen error message returns a web-sourced explanation in the chat window within about 3–5 s on Quick. |
 | **M3: Local files & Drive** | Task 1: file catalogue (local rescans + `rclone lsjson` for Drive) and `find_files` by name and metadata. Task 2: document text extraction in the background, `search_documents` and `read_document`, used only when names don't answer. | Kortex finds and summarizes a specific local PDF and a specific Drive document without loading whole files into context. |
 | **M4: systemd, tray & hardening** | User units for the daemon and UI (the catalogue runs inside the daemon); tray icon (status, mode, today's spend); Deep cap $0.50/day; console budget alert (set by the user); behaviour when Postgres is down (§5.8). | Everything starts on Plasma login, survives restarts, and degrades cleanly when Postgres is down. |
 | **M5: Voice** | Benchmark (done: Parakeet over Whisper, FR-5.2); push-to-talk on Meta+S with Silero VAD, Parakeet and Kokoro through sherpa-onnx, replies spoken sentence by sentence. Wake word deferred (FR-5.5). | Push-to-talk works; first spoken word in about 2.5 s or less after releasing; no VRAM. |
-| **M6: Connectors** (FR-8) | Task 1: Trove (games, deals, picks, books; adding a game to the wishlist). Task 2: Streamcloud (Seerr search, approval-gated requests, download status). Task 3: Beszel (system and container stats). Then measure the tool count (FR-8.4). | "Which wishlisted games are on sale?", "add Elden Ring to my wishlist", "what did I read in 2025?", "request Dune" (one question if ambiguous, then an approval card showing Seerr's title), "how's the download going?" and "what's using the most memory?" all answer correctly from the apps. |
+| **M6: Connectors** (FR-8) | Task 1: Trove (games, deals, picks, books; adding a game to the wishlist). Task 2: Streamcloud (Seerr search, approval-gated requests, download status). Task 3: Beszel (system and container stats). Then measure the tool count (FR-8.4: all tools stay loaded). | "Which wishlisted games are on sale?", "add Elden Ring to my wishlist", "what did I read in 2025?", "request Dune" (one question if ambiguous, then an approval card showing Seerr's title), "how's the download going?" and "what's using the most memory?" all answer correctly from the apps. |
 
 ---
 
